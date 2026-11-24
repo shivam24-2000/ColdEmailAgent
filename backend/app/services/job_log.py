@@ -1,31 +1,31 @@
 """Record when each scheduled job last ran, and what it did.
 
 An unattended pipeline needs a way to answer "did it actually run today?".
-APScheduler keeps no history, so we persist the last outcome per job to a small
-JSON file beside the DB and surface it on the dashboard.
+We persist the last outcome per job in the app_state table and surface it on
+the dashboard.
 """
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
-from pathlib import Path
 
-STATE_FILE = Path(__file__).resolve().parents[2] / "job_runs.json"
+from . import state_store
+
+STATE_KEY = "job_runs"
 MAX_HISTORY = 20
 
 
 def _load() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text())
-    except (OSError, ValueError):
+        return state_store.load(STATE_KEY, {}) or {}
+    except Exception:  # noqa: BLE001
         return {}
 
 
 def _save(state: dict) -> None:
     try:
-        STATE_FILE.write_text(json.dumps(state, indent=2, default=str))
-    except OSError:
+        state_store.save(STATE_KEY, state)
+    except Exception:  # noqa: BLE001
         pass  # never let bookkeeping break a job
 
 

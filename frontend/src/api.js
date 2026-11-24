@@ -1,8 +1,15 @@
+// Fired when the API rejects our session, so AuthGate can show the login form.
+export const AUTH_EVENT = 'applier:unauthorized'
+
 async function req(path, options = {}) {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
     ...options,
   })
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    window.dispatchEvent(new Event(AUTH_EVENT))
+  }
   const text = await res.text()
   let data = null
   if (text) {
@@ -19,6 +26,10 @@ async function req(path, options = {}) {
 }
 
 export const api = {
+  me: () => req('/api/auth/me'),
+  login: (password) =>
+    req('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  logout: () => req('/api/auth/logout', { method: 'POST' }),
   dashboard: () => req('/api/dashboard'),
   getDraft: (id) => req(`/api/drafts/${id}`),
   editDraft: (id, body) => req(`/api/drafts/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),

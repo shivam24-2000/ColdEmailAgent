@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import settings
+from . import resume
 
 # Scopes: read threads/messages, create drafts, send, and manage labels.
 SCOPES = [
@@ -33,8 +34,42 @@ def _token_path() -> Path:
     return creds_path.parent / "token.json"
 
 
+_env_creds = None  # refreshed credentials cached for this serverless instance
+
+
+def _credentials_from_env():
+    """Credentials from GMAIL_TOKEN_JSON (the contents of token.json).
+
+    Used on Vercel, where there's no browser for the OAuth flow and nothing can
+    be written to disk. The refresh token in the JSON mints access tokens in
+    memory; it only needs replacing if Google revokes it.
+    """
+    global _env_creds
+    import json
+
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+
+    if _env_creds is None:
+        info = json.loads(os.environ["GMAIL_TOKEN_JSON"])
+        _env_creds = Credentials.from_authorized_user_info(info, SCOPES)
+    if not _env_creds.valid:
+        if not _env_creds.refresh_token:
+            raise RuntimeError("GMAIL_TOKEN_JSON has no refresh_token; re-run auth_gmail.py")
+        _env_creds.refresh(Request())
+    return _env_creds
+
+
 def get_credentials():
     """Load cached credentials, refreshing or running the browser flow as needed."""
+    if os.getenv("GMAIL_TOKEN_JSON"):
+        return _credentials_from_env()
+    if os.getenv("VERCEL"):
+        raise FileNotFoundError(
+            "GMAIL_TOKEN_JSON is not set. Add the contents of backend/token.json "
+            "as that environment variable in the Vercel project."
+        )
+
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -91,15 +126,12 @@ def _build_message(
     if thread_headers:
         for k, v in thread_headers.items():
             msg[k] = v
-    for path in attachments or []:
-        p = Path(path)
-        if not p.exists():
-            raise FileNotFoundError(f"Attachment not found: {path}")
-        ctype, _ = guess_type(str(p))
+    for ref in attachments or []:
+        # Resolves resume:<variant> refs from the DB, and local paths in dev.
+        filename, data = resume.attachment_bytes(ref)
+        ctype, _ = guess_type(filename)
         maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
-        msg.add_attachment(
-            p.read_bytes(), maintype=maintype, subtype=subtype, filename=p.name
-        )
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
     return msg
 
 

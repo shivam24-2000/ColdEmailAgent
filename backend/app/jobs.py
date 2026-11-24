@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -161,11 +162,16 @@ def daily_outreach(
     limit: int | None = None,
     min_priority: int | None = None,
     max_priority: int | None = None,
+    deadline: float | None = None,
 ) -> dict:
     """Work through the company queue: discover a contact, then stage a draft.
 
     Runs on weekdays only (weekend cold email gets buried). This job NEVER sends
     — every draft lands in 'pending' and still needs explicit approval.
+
+    ``deadline`` is a ``time.monotonic()`` value: no new company is started after
+    it, so a serverless invocation finishes inside its time limit. The summary
+    then carries ``partial=True`` and the next cron tick picks up the rest.
     """
     db = SessionLocal()
     limit = limit or settings.outreach_per_day
@@ -174,6 +180,9 @@ def daily_outreach(
     }
     try:
         for company in queueing.next_batch(db, limit, min_priority, max_priority):
+            if deadline is not None and time.monotonic() >= deadline:
+                summary["partial"] = True
+                break
             summary["attempted"] += 1
 
             contact = db.scalar(

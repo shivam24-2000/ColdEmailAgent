@@ -1,6 +1,6 @@
 # ColdEmailAgent
 
-An autonomous, AI-driven cold outreach and job application lifecycle platform. ColdEmailAgent automates the end-to-end recruitment pipeline—from discovering recruiter and engineering leads, crafting hyper-personalized email pitches via LLMs, staging drafts for human review, dispatching via Gmail API with human-like jitter, to monitoring replies and triggering smart follow-ups.
+An autonomous, AI-driven cold outreach and job application lifecycle platform. ColdEmailAgent automates the end-to-end recruitment pipeline—from discovering recruiter and engineering leads, crafting hyper-personalized email pitches with Claude, staging drafts for human review, dispatching via Gmail API with human-like jitter, to monitoring replies and triggering smart follow-ups.
 
 ---
 
@@ -15,7 +15,7 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
                                          ▼
                       ┌──────────────────────────────────────┐
                       │          FastAPI Backend             │
-                      │  (Routers, APScheduler, Validation)  │
+                      │   (Routers, Cron tick, Validation)   │
                       └───────┬──────────┬───────────┬───────┘
                               │          │           │
             ┌─────────────────┴─┐        │       ┌───┴─────────────────┐
@@ -26,7 +26,7 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
             └───────────────────┘        │       └───┬─────────────────┘
                                          │           │
             ┌───────────────────┐        │           │
-            │   OpenAI LLM      │        │           │
+            │   Claude LLM      │        │           │
             │  Personalization  │◄───────┘           │
             │  & Classification │                    │
             └───────────────────┘                    │
@@ -46,12 +46,12 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
   - Real-time DNS MX record verification and SMTP mailbox checking to eliminate bounces before dispatch.
 
 - **AI-Powered Cold Outreach Personalization**:
-  - Deep personalization powered by **OpenAI (GPT-4o / GPT-5-mini)**.
+  - Deep personalization powered by **Anthropic Claude** (default: lightweight `claude-haiku-5-5` at low effort, ~$0.001 per draft).
   - Matches candidate background, resume details, availability, and portfolio links directly against target company technical challenges, open roles, and recent news.
   - Generates concise, engaging cold pitches with custom subject lines.
 
 - **Human-in-the-Loop Review Dashboard**:
-  - Interactive, modern React single-page application.
+  - Interactive, modern React single-page application, protected by a dashboard password.
   - Review, edit, approve, or reject drafts prior to dispatching.
   - Scheduled bulk sending queue with progress polling and live application status funnel.
 
@@ -61,7 +61,7 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
   - Creates dedicated labels (`ColdEmailer`) and maintains full email thread persistence (`gmail_thread_id`).
 
 - **Automated Reply Classification & Event Tracking**:
-  - Periodic background polling of Gmail threads.
+  - Periodic polling of Gmail threads, driven by a cron "tick" endpoint (Vercel Cron / Supabase `pg_cron`).
   - LLM-powered reply classification categorizing incoming responses into:
     - `interview_request`
     - `recruiter_reply` / `interested`
@@ -85,12 +85,13 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
 
 | Layer | Technologies |
 |---|---|
-| **Backend** | Python 3.12+, FastAPI, SQLAlchemy 2.0, Pydantic v2, APScheduler, BeautifulSoup4, HTTPX |
-| **Database** | PostgreSQL hosted on Supabase (using Session / Transaction Pooler on port 6543) |
-| **AI / LLM** | OpenAI API (`gpt-4o`, `gpt-5-mini`) |
+| **Backend** | Python 3.12+, FastAPI, SQLAlchemy 2.0, Pydantic v2, BeautifulSoup4, HTTPX |
+| **Database** | PostgreSQL hosted on Supabase (Transaction Pooler on port 6543) |
+| **AI / LLM** | Anthropic Claude Messages API (`claude-haiku-5-5` by default) |
+| **Scheduling** | `/api/cron/tick` endpoint called by Supabase `pg_cron` + `pg_net` (every minute) and Vercel Cron; a 60s APScheduler loop locally |
 | **Email & Auth** | Google Gmail API (OAuth 2.0 Desktop Client), `google-auth-oauthlib`, `dnspython` |
 | **Frontend** | React 19, Vite, Modern CSS, Oxlint |
-| **Deployment** | Systemd daemon, AWS Lightsail / VPS, Cloudflare Tunnel |
+| **Deployment** | Vercel (static dashboard + Python serverless function); alternatively systemd on a VPS behind Cloudflare Tunnel |
 
 ---
 
@@ -98,16 +99,22 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
 
 ```
 ColdEmailAgent/
+├── api/
+│   └── index.py                # Vercel serverless entrypoint (wraps the FastAPI app)
 ├── backend/
 │   ├── app/
+│   │   ├── auth.py             # Dashboard password login + CRON_SECRET check
 │   │   ├── config.py           # Pydantic environment settings
-│   │   ├── db.py               # SQLAlchemy database session & engine
-│   │   ├── jobs.py             # APScheduler background tasks (reply polling, ghosting)
-│   │   ├── main.py             # FastAPI entrypoint and lifespan scheduler
-│   │   ├── models.py           # Database models (Company, Contact, Application, Drafts)
+│   │   ├── db.py               # SQLAlchemy engine/session; lazy table creation
+│   │   ├── jobs.py             # Job bodies (reply polling, ghosting, daily outreach)
+│   │   ├── scheduler.py        # Cron tick: decides which jobs are due and runs them
+│   │   ├── main.py             # FastAPI entrypoint, middleware, /api/cron/tick
+│   │   ├── models.py           # Database models (Company, Contact, Application, Drafts, app state, resumes)
 │   │   ├── schemas.py          # Pydantic schemas for request/response validation
 │   │   ├── routers/            # API endpoints (dashboard, drafts, companies, gmail, jobs)
 │   │   └── services/           # Core business logic (discovery, LLM, personalize, gmail)
+│   ├── scripts/
+│   │   └── prepare_vercel.py   # Creates tables, uploads resumes, imports local state to the DB
 │   ├── evals/                  # LLM reply classification benchmarks & test cases
 │   ├── .env.example            # Environment configuration template
 │   ├── requirements.txt        # Python backend dependencies
@@ -118,6 +125,7 @@ ColdEmailAgent/
 │   │   ├── App.jsx             # Main dashboard, metrics funnel, and bulk send control
 │   │   ├── DraftReview.jsx     # Inline draft editor, subject/body approval modal
 │   │   ├── AddContact.jsx      # Manual contact insertion and discovery trigger
+│   │   ├── AuthGate.jsx        # Password screen shown until the session cookie is valid
 │   │   └── api.js              # Fetch client communicating with FastAPI
 │   ├── package.json            # Node.js dependencies (React 19, Vite)
 │   └── vite.config.js          # Vite build and proxy configuration
@@ -125,7 +133,10 @@ ColdEmailAgent/
 │   ├── applier.service         # Systemd unit configuration
 │   ├── provision.sh            # Server setup script (Python, swapfile, cloudflared)
 │   ├── push.sh                 # Deployment rsync script
-│   └── README.md               # Production deployment guide (AWS Lightsail + Cloudflare)
+│   ├── README.md               # Alternative deployment guide (AWS Lightsail + Cloudflare)
+│   └── VERCEL.md               # Vercel deployment guide
+├── vercel.json                 # Vercel build, function, rewrite and cron config
+├── requirements.txt            # Python dependencies for the Vercel function
 └── README.md
 ```
 
@@ -133,10 +144,10 @@ ColdEmailAgent/
 
 ## Prerequisites
 
-- **Python 3.11+**
+- **Python 3.12+**
 - **Node.js 18+** & `npm`
 - **Supabase Account** (PostgreSQL database instance)
-- **OpenAI API Key**
+- **Anthropic API Key** with credit (a Claude subscription does not cover API usage)
 - **Google Cloud Console Project** with Gmail API enabled (OAuth 2.0 Desktop client credentials)
 - *(Optional)* **Hunter.io API Key** for company lead discovery
 
@@ -182,9 +193,10 @@ cd ColdEmailAgent
    | Variable | Description |
    |---|---|
    | `DATABASE_URL` | Supabase PostgreSQL URI (e.g. `postgresql://postgres:<PASSWORD>@db.<PROJECT_REF>.supabase.co:6543/postgres`) |
-   | `OPENAI_API_KEY` | OpenAI API Secret Key |
-   | `OPENAI_MODEL` | Personalization model (default: `gpt-4o`) |
-   | `OPENAI_DRAFT_MODEL` | High-efficiency draft model (default: `gpt-5-mini`) |
+   | `ANTHROPIC_API_KEY` | Anthropic API key |
+   | `OPENAI_MODEL` | Claude model for reply classification (default: `claude-haiku-5-5`; name kept for compatibility) |
+   | `OPENAI_DRAFT_MODEL` | Claude model for drafting (default: `claude-haiku-5-5`) |
+   | `LLM_BUDGET_USD` | Hard cap on Claude spend per budget window (`0` disables) |
    | `CANDIDATE_NAME` | Your full name |
    | `CANDIDATE_EMAIL` | Your sender email address |
    | `CANDIDATE_PHONE` | Your contact telephone |
@@ -196,6 +208,9 @@ cd ColdEmailAgent
    | `GMAIL_CREDENTIALS_FILE` | Path to OAuth client JSON (`credentials.json`) |
    | `DAILY_SEND_CAP` | Maximum emails to dispatch in 24 hours (e.g. `100`) |
    | `REPLY_POLL_MINUTES` | Frequency of inbox polling for candidate threads (e.g. `15`) |
+   | `DASHBOARD_PASSWORD` | Dashboard login password (required on Vercel; optional locally) |
+   | `CRON_SECRET` | Bearer token required by `/api/cron/tick` |
+   | `GMAIL_TOKEN_JSON` | Contents of `token.json` (Vercel only, where no browser/disk is available) |
 
 ---
 
@@ -214,10 +229,12 @@ cd ColdEmailAgent
 5. Authorize and generate token:
 
    ```bash
-   python test_gmail.py
+   python auth_gmail.py
    ```
 
-   This will open your default browser to authorize the application. Once approved, `token.json` is automatically saved in `backend/` and validated against the Gmail API.
+   This opens your browser to authorize the application. Once approved, `token.json` is saved in `backend/`. Close any older sign-in tabs first, or the callback can fail with a "state mismatch" error.
+
+   > While the OAuth app is in **Testing** mode, Google expires the refresh token after 7 days. Re-run `auth_gmail.py` (and update `GMAIL_TOKEN_JSON` on Vercel) when Gmail shows as disconnected, or publish the app to **Production** in Google Auth Platform → Audience.
 
 ---
 
@@ -240,6 +257,8 @@ cd backend
 source venv/bin/activate
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
+
+Locally, a background loop calls the same scheduler tick every 60 seconds (reply polling, ghosting sweep, outreach, bulk sends). If `DASHBOARD_PASSWORD` is unset the API is open locally.
 
 Interactive API documentation will be available at:
 - **Swagger UI**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
@@ -277,20 +296,35 @@ The frontend dashboard will be available at: [http://localhost:5173](http://loca
 
 ## Production Deployment
 
-ColdEmailAgent includes automated provisioning scripts for cloud environments (e.g. AWS Lightsail Ubuntu VPS) utilizing **Cloudflare Tunnel** and **systemd**:
+### Vercel (recommended)
 
-1. Refer to [deploy/README.md](deploy/README.md) for full deployment instructions.
-2. The background service is daemonized using `applier.service`:
-   ```bash
-   sudo systemctl status applier.service
-   ```
-3. Cloudflare Zero Trust (Access) can be layered in front of the dashboard to secure human-in-the-loop review operations.
+The dashboard is served from Vercel's CDN and the FastAPI backend runs as a single Python function (`api/index.py`). There is no long-running process, so:
+
+- Scheduled work runs through `/api/cron/tick`, which runs whatever is due: one bulk-send step (keeping the 1–3 minute gaps), reply polling, the ghosting sweep, and daily outreach split into chunks that fit the function time limit.
+- A Supabase `pg_cron` job calls the tick every minute; `vercel.json` adds two daily Vercel Cron calls (the Hobby plan limit).
+- State that used to live in local JSON files (LLM spend, quota flags, job history, bulk-send progress) is stored in the `app_state` table, and resume PDFs in `resume_files`.
+- Gmail credentials come from the `GMAIL_TOKEN_JSON` environment variable.
+- Vercel has no IPv6, so `DATABASE_URL` must use Supabase's **pooler** host (`aws-…pooler.supabase.com:6543`), not `db.<ref>.supabase.co`.
+
+Quick start:
+
+```bash
+cd backend && ./venv/bin/python -m scripts.prepare_vercel   # tables, resumes, state (uses DATABASE_URL)
+cd .. && npx vercel link && npx vercel deploy --prod
+```
+
+See [deploy/VERCEL.md](deploy/VERCEL.md) for environment variables and the `pg_cron` setup.
+
+### VPS (alternative)
+
+The original setup runs on an Ubuntu VPS (e.g. AWS Lightsail) with **systemd** and **Cloudflare Tunnel**, with Cloudflare Access in front of the dashboard. See [deploy/README.md](deploy/README.md).
 
 ---
 
 ## Security & Privacy Notice
 
-- Never commit your `.env`, `credentials.json`, or `token.json` files. These are strictly excluded in `.gitignore`.
+- Never commit your `.env`, `credentials.json`, or `token.json` files. These are excluded in `.gitignore`, and `.vercelignore` keeps them out of Vercel uploads (secrets go in Vercel environment variables).
+- The dashboard API requires a login (`DASHBOARD_PASSWORD`, HttpOnly signed cookie); on Vercel it refuses all requests if no password is configured. The cron endpoint requires `CRON_SECRET`.
 - ColdEmailAgent communicates with your Gmail account using official Google OAuth 2.0 with minimal required scopes (`gmail.modify`).
 - Outbound emails are sent through an approval queue; automated staging never sends emails without your explicit authorization on the review dashboard.
 

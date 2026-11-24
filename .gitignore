@@ -43,3 +43,5 @@ bulk_send_schedule.json
 backend/bulk_send_schedule.json
 llm_spend.json
 backend/llm_spend.json
+.vercel
+.env*

@@ -1,0 +1,189 @@
+"""Cron-driven job runner (replaces the in-process APScheduler).
+
+Serverless functions can't keep a scheduler thread alive, so every trigger —
+Vercel Cron, an external pinger, or the local dev loop in main.py — calls
+``tick()``, which decides from state stored in Postgres what is due and runs it:
+
+- bulk_send       one due draft per tick (gaps of 1-3 min between sends)
+- poll_replies    every ``REPLY_POLL_MINUTES``
+- check_ghosting  once per UTC day, at or after ``GHOST_CHECK_HOUR``
+- daily_outreach  weekdays at or after ``OUTREACH_HOUR`` (if enabled), split
+                  across ticks so each invocation stays inside the time limit
+
+Calling ``tick()`` more often than needed is harmless: jobs that aren't due are
+skipped, and leases stop overlapping invocations from running a job twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+
+from .config import settings
+from .jobs import check_ghosting, daily_outreach, poll_replies
+from .services import bulk_send, job_log, state_store
+
+_log = logging.getLogger("applier.jobs")
+
+STATE_KEY = "scheduler"
+JOB_LEASE_TTL_S = 330  # just over Vercel's 300s function limit
+# Stop starting new outreach companies after this long; one company (scrape +
+# LLM draft) can take ~60-90s, which must still fit in the 300s limit.
+DEFAULT_BUDGET_S = 170.0
+
+
+_EPOCH = datetime.fromtimestamp(0, tz=timezone.utc)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat(timespec="seconds") if dt else None
+
+
+def _run(job_id: str, fn, *args, **kwargs):
+    """Run a job, logging and persisting its outcome either way."""
+    _log.info("job %s starting", job_id)
+    try:
+        result = fn(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001 - never let one job break the tick
+        _log.exception("job %s FAILED", job_id)
+        job_log.record(job_id, error=f"{type(e).__name__}: {e}")
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+    _log.info("job %s finished: %s", job_id, result)
+    job_log.record(job_id, result=result if isinstance(result, dict) else None)
+    return result
+
+
+# ---- When is each job next due? ---------------------------------------------
+
+
+def _poll_due_at(state: dict) -> datetime:
+    last = state.get("poll_replies", {}).get("last_started")
+    if not last:
+        return _EPOCH  # never run: due immediately
+    return datetime.fromisoformat(last) + timedelta(minutes=settings.reply_poll_minutes)
+
+
+def _daily_due_at(last_day: str | None, hour: int, weekdays_only: bool) -> datetime:
+    now = _now()
+    day = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    for _ in range(8):
+        if (
+            (not weekdays_only or day.weekday() < 5)
+            and day.date().isoformat() != last_day
+            and (day.date() >= now.date())
+        ):
+            return day
+        day += timedelta(days=1)
+    return day
+
+
+def _ghost_due_at(state: dict) -> datetime:
+    return _daily_due_at(
+        state.get("check_ghosting", {}).get("last_day"), settings.ghost_check_hour, False
+    )
+
+
+def _outreach_due_at(state: dict) -> datetime | None:
+    if not settings.outreach_enabled:
+        return None
+    o = state.get("daily_outreach", {})
+    today = _now().date().isoformat()
+    finished_day = o.get("day") if o.get("complete") else None
+    if o.get("day") == today and not o.get("complete"):
+        return _EPOCH  # today's batch is part-way through: due now
+    return _daily_due_at(finished_day, settings.outreach_hour, True)
+
+
+def schedule_status() -> list[dict]:
+    """Next run per job, for the dashboard (same shape as the APScheduler era)."""
+    state = state_store.load(STATE_KEY, {}) or {}
+    now = _now()
+    rows = [
+        ("poll_replies", f"interval[{settings.reply_poll_minutes}m]", _poll_due_at(state)),
+        ("check_ghosting", f"daily[{settings.ghost_check_hour:02d}:00 UTC]", _ghost_due_at(state)),
+    ]
+    if settings.outreach_enabled:
+        rows.append(
+            ("daily_outreach", f"mon-fri[{settings.outreach_hour:02d}:00 UTC]",
+             _outreach_due_at(state))
+        )
+    return [
+        {
+            "id": job_id,
+            "trigger": trigger,
+            "next_run": _iso(max(nxt, now)) if nxt else None,
+            "in_seconds": max(0, int((nxt - now).total_seconds())) if nxt else None,
+        }
+        for job_id, trigger, nxt in rows
+    ]
+
+
+# ---- The tick ---------------------------------------------------------------
+
+
+def _with_lease(name: str, fn):
+    if not state_store.acquire_lease(f"job:{name}", JOB_LEASE_TTL_S):
+        return {"skipped": "already running"}
+    try:
+        return fn()
+    finally:
+        state_store.release_lease(f"job:{name}")
+
+
+def _update_state(job_id: str, **fields) -> None:
+    state = state_store.load(STATE_KEY, {}) or {}
+    state.setdefault(job_id, {}).update(fields)
+    state_store.save(STATE_KEY, state)
+
+
+def tick(budget_s: float = DEFAULT_BUDGET_S) -> dict:
+    """Run everything that's due. Returns a per-job summary."""
+    deadline = time.monotonic() + budget_s
+    now = _now()
+    state = state_store.load(STATE_KEY, {}) or {}
+    out: dict = {"at": _iso(now)}
+
+    out["bulk_send"] = bulk_send.tick()
+
+    if _poll_due_at(state) <= now:
+        def do_poll():
+            _update_state("poll_replies", last_started=_iso(now))
+            return _run("poll_replies", poll_replies)
+
+        out["poll_replies"] = _with_lease("poll_replies", do_poll)
+
+    if _ghost_due_at(state) <= now:
+        def do_ghost():
+            _update_state("check_ghosting", last_day=now.date().isoformat())
+            return _run("check_ghosting", check_ghosting)
+
+        out["check_ghosting"] = _with_lease("check_ghosting", do_ghost)
+
+    due = _outreach_due_at(state)
+    if due is not None and due <= now and time.monotonic() < deadline:
+        def do_outreach():
+            s = state_store.load(STATE_KEY, {}) or {}
+            o = s.get("daily_outreach", {})
+            today = now.date().isoformat()
+            done_today = o.get("attempted", 0) if o.get("day") == today else 0
+            remaining = max(0, settings.outreach_per_day - done_today)
+            if remaining == 0:
+                _update_state("daily_outreach", day=today, attempted=done_today, complete=True)
+                return {"skipped": "daily quota already worked"}
+            result = _run("daily_outreach", daily_outreach, limit=remaining, deadline=deadline)
+            attempted = done_today + int(result.get("attempted", 0) or 0)
+            # Done for today unless we stopped early only because time ran out.
+            complete = not result.get("partial") or attempted >= settings.outreach_per_day
+            if "error" in result:
+                complete = True  # don't hammer a failing job every minute
+            _update_state("daily_outreach", day=today, attempted=attempted, complete=complete)
+            return result
+
+        out["daily_outreach"] = _with_lease("daily_outreach", do_outreach)
+
+    return out

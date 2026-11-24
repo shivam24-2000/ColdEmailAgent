@@ -12,12 +12,12 @@ from sqlalchemy.orm import Session
 
 from ..models import Application, Company, Contact, EmailDraft
 from . import personalize
-from .resume import resume_abspath
+from .resume import resume_ref
 
 
 def default_attachments(resume_variant: str | None = None) -> list[str]:
     """Resume-only outreach, using the role-specific variant for this application."""
-    return [str(resume_abspath(resume_variant))]
+    return [resume_ref(resume_variant)]
 
 
 def latest_contact(db: Session, company_id: int) -> Contact | None:

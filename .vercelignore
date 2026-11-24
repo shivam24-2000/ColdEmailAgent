@@ -1,0 +1,30 @@
+# Never upload secrets or personal files to Vercel — they're supplied as
+# environment variables (and resumes live in the database).
+backend/.env
+backend/*.json
+!backend/pyrightconfig.json
+**/token.json*
+**/credentials.json
+**/client_secret*.json
+*.db
+*.sqlite3
+assets/
+job_runs.json
+quota_state.json
+llm_spend.json
+bulk_send_schedule.json
+
+# Local tooling / build output
+backend/venv/
+.venv/
+**/__pycache__/
+frontend/node_modules/
+frontend/dist/
+.vscode/
+.claude/
+CLAUDE.md
+.DS_Store
+deploy/
+
+.env.local
+.vercel/

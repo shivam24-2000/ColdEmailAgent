@@ -92,11 +92,12 @@ def rule_label(sender: str, body: str, headers: dict[str, str]) -> str | None:
 def classify_reply(sender: str, body: str) -> dict:
     user = f"FROM: {sender}\n\nREPLY BODY:\n{body}\n\nClassify this reply."
     raw = llm.chat(
-        model=settings.openai_model,  # cheap/fast (gpt-4o)
+        model=settings.openai_model,  # lightweight classifier model
         system=SYSTEM,
         user=user,
-        max_tokens=200,
-        temperature=0,
+        # Headroom for the model's (low-effort) thinking before the JSON label;
+        # only tokens actually used are billed.
+        max_tokens=2000,
         json_mode=True,
     )
     try:

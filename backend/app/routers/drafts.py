@@ -55,6 +55,12 @@ def send_all_pending(
 
 @router.get("/send-all")
 def send_all_status():
+    # The dashboard polls this while a run is active; advancing the run here
+    # keeps it moving even on plans whose cron can't fire every minute.
+    try:
+        bulk_send.tick()
+    except Exception:  # noqa: BLE001 - status must still load
+        pass
     return bulk_send.status()
 
 

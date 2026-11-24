@@ -1,7 +1,7 @@
 # Deploying Applier (AWS Lightsail 512MB + Cloudflare Tunnel)
 
 The box runs FastAPI + APScheduler bound to `127.0.0.1` only. Cloudflare Tunnel
-dials **outbound** and publishes it at `applier.devj.in`, so **no inbound ports
+dials **outbound** and publishes it at `applier.<your-domain.com>`, so **no inbound ports
 are ever opened** — the Lightsail firewall can stay fully closed except SSH.
 
 The dashboard has no built-in auth, so Cloudflare **Access** is what protects it.
@@ -13,7 +13,7 @@ Do not skip that step: without it, anyone with the URL could click
 - **Publish the Google OAuth app to Production.** In Testing mode Google expires
   refresh tokens after 7 days and the server would silently stop sending.
   Google Auth Platform → Audience → **Publish app**.
-- `devj.in` nameservers pointed at Cloudflare.
+- Nameservers for `<your-domain.com>` pointed at Cloudflare.
 
 ## 1. Provision the server
 
@@ -43,21 +43,19 @@ ssh -i <key.pem> ubuntu@<SERVER_IP> 'chmod 600 /home/ubuntu/applier/backend/{.en
 `token.json` is copied from your machine because the OAuth browser flow can't run
 headless. It refreshes itself thereafter — provided the app is in Production.
 
-Optionally copy `backend/applier.db` to carry over existing applications.
-
 ## 3. Cloudflare Tunnel
 
 ```bash
-cloudflared tunnel login                 # opens a URL; authorize devj.in
+cloudflared tunnel login                 # opens a URL; authorize your domain
 cloudflared tunnel create applier
-cloudflared tunnel route dns applier applier.devj.in
+cloudflared tunnel route dns applier applier.<your-domain.com>
 
 sudo mkdir -p /etc/cloudflared
 sudo tee /etc/cloudflared/config.yml >/dev/null <<'YAML'
 tunnel: applier
 credentials-file: /home/ubuntu/.cloudflared/<TUNNEL_ID>.json
 ingress:
-  - hostname: applier.devj.in
+  - hostname: applier.<your-domain.com>
     service: http://127.0.0.1:8000
   - service: http_status:404
 YAML
@@ -71,8 +69,8 @@ sudo systemctl restart cloudflared
 Zero Trust dashboard → **Access → Applications → Add an application** →
 *Self-hosted*:
 
-- Application domain: `applier.devj.in`
-- Policy: **Allow**, include → **Emails** → your address
+- Application domain: `applier.<your-domain.com>`
+- Policy: **Allow**, include → **Emails** → your address (e.g. `you@example.com`)
 - Save.
 
 Now the dashboard demands a Google login before it will even render.
@@ -85,7 +83,7 @@ journalctl -u applier -n 50 --no-pager
 curl -s localhost:8000/api/health
 ```
 
-Then open `https://applier.devj.in` — expect a Cloudflare login, then the
+Then open `https://applier.<your-domain.com>` — expect a Cloudflare login, then the
 dashboard.
 
 ## Routine behaviour
@@ -107,25 +105,24 @@ On the server, add an ingress rule above the 404 catch-all in
 `/etc/cloudflared/config.yml`, then route DNS and restart:
 
 ```yaml
-  - hostname: ssh.devj.in
+  - hostname: ssh.<your-domain.com>
     service: ssh://localhost:22
 ```
 
 ```bash
-cloudflared tunnel route dns <TUNNEL_ID> ssh.devj.in
+cloudflared tunnel route dns <TUNNEL_ID> ssh.<your-domain.com>
 sudo systemctl restart cloudflared
 ```
 
-Protect `ssh.devj.in` with its own Cloudflare Access application (same policy as
-the dashboard). Locally, install `cloudflared` (`winget install Cloudflare.cloudflared`)
-and add to `~/.ssh/config`:
+Protect `ssh.<your-domain.com>` with its own Cloudflare Access application (same policy as
+the dashboard). Locally, install `cloudflared` and add to `~/.ssh/config`:
 
 ```
 Host applier
-    HostName ssh.devj.in
+    HostName ssh.<your-domain.com>
     User ubuntu
     IdentityFile <key.pem>
-    ProxyCommand "C:/Program Files (x86)/cloudflared/cloudflared.exe" access ssh --hostname %h
+    ProxyCommand cloudflared access ssh --hostname %h
 ```
 
 `ssh applier` now works from any network; the security group needs no SSH rule.

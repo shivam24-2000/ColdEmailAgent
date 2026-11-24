@@ -5,9 +5,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     anthropic_api_key: str = ""
-    openai_model: str = "claude-3-5-haiku-20241022"   # reply classification (cheap/fast)
-    openai_draft_model: str = "claude-3-5-sonnet-20241022"  # outreach drafting
-    openai_draft_reasoning_effort: str = "low"         # unused for Claude, kept for compat
+    openai_model: str = "claude-haiku-5-5"        # reply classification
+    openai_draft_model: str = "claude-haiku-5-5"  # outreach drafting
+    openai_draft_reasoning_effort: str = "low"  # Claude effort level for drafting
     # Hard cap on OpenAI spend per budget window. Every call is priced from its
     # reported token usage; once the window's total reaches the cap, further
     # calls raise BudgetExceeded instead of reaching OpenAI. 0 disables the cap.

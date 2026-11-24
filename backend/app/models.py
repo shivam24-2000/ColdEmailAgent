@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -140,3 +141,43 @@ class NudgeHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     application: Mapped["Application"] = relationship(back_populates="nudge_history")
+
+
+# ---- Serverless support -----------------------------------------------------
+# On Vercel the filesystem is ephemeral and read-only, so state that used to live
+# in JSON files beside the DB (job history, quota flags, LLM ledger, bulk-send
+# progress) lives here instead, and resume PDFs are stored as blobs.
+
+
+class AppState(Base):
+    """Small JSON documents keyed by name (replaces the old *.json state files)."""
+
+    __tablename__ = "app_state"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="{}")  # JSON
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class JobLease(Base):
+    """Mutual exclusion between overlapping cron invocations."""
+
+    __tablename__ = "job_leases"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ResumeFile(Base):
+    """Resume PDF variants, so attachments survive without a local assets/ dir."""
+
+    __tablename__ = "resume_files"
+
+    variant: Mapped[str] = mapped_column(String(32), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

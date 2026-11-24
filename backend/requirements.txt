@@ -7,7 +7,6 @@ pydantic-settings
 python-dotenv
 httpx
 beautifulsoup4
-openai
 google-api-python-client
 google-auth-oauthlib
 apscheduler

@@ -4,29 +4,29 @@ Hunter's free tier is small (~25 lookups/month). Rather than burn a call on ever
 company only to get a 429, we remember that the quota is dry and skip straight to
 the free fallback tiers until the quota resets at the start of next month.
 
-State lives in a small JSON file beside the DB so it survives restarts.
+State lives in the app_state table so it survives restarts and serverless cold starts.
 """
 
 from __future__ import annotations
 
-import json
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
-STATE_FILE = Path(__file__).resolve().parents[3] / "quota_state.json"
+from .. import state_store
+
+STATE_KEY = "quota_state"
 
 
 def _load() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text())
-    except (OSError, ValueError):
+        return state_store.load(STATE_KEY, {}) or {}
+    except Exception:  # noqa: BLE001
         return {}
 
 
 def _save(state: dict) -> None:
     try:
-        STATE_FILE.write_text(json.dumps(state, indent=2))
-    except OSError:
+        state_store.save(STATE_KEY, state)
+    except Exception:  # noqa: BLE001
         pass  # non-fatal: worst case we retry the provider and get a 429
 
 

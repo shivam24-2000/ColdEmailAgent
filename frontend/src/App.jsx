@@ -1,33 +1,46 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from './api'
 import DraftReview from './DraftReview'
 import AddContact from './AddContact'
+import { Icon } from './Icons'
 
-const STAGE_STYLE = {
-  draft: ['#eef2f7', '#475569'],
-  pending_approval: ['#fff7e6', '#a16207'],
-  sent: ['#eef6ff', '#1d4ed8'],
-  recruiter_reply: ['#f0fdf4', '#15803d'],
-  interview_request: ['#dcfce7', '#166534'],
-  rejection: ['#fef2f2', '#b91c1c'],
-  ghosted_dead: ['#f3f4f6', '#6b7280'],
-  bounced: ['#fff1f2', '#9f1239'],
+const STAGE_CONFIG = {
+  draft: { label: 'Draft', bg: '#f1f5f9', fg: '#475569', border: '#e2e8f0', icon: 'sparkles' },
+  pending_approval: { label: 'Pending Review', bg: '#fffbeb', fg: '#b45309', border: '#fde68a', icon: 'clock' },
+  sent: { label: 'In Flight', bg: '#eff6ff', fg: '#1d4ed8', border: '#bfdbfe', icon: 'send' },
+  recruiter_reply: { label: 'Recruiter Replied', bg: '#f0fdf4', fg: '#15803d', border: '#bbf7d0', icon: 'inbox' },
+  interview_request: { label: 'Interview Request', bg: '#dcfce7', fg: '#166534', border: '#86efac', icon: 'checkCircle' },
+  rejection: { label: 'Not Moving Forward', bg: '#fef2f2', fg: '#b91c1c', border: '#fecaca', icon: 'xCircle' },
+  ghosted_dead: { label: 'Ghosted / Closed', bg: '#f8fafc', fg: '#64748b', border: '#e2e8f0', icon: 'stop' },
+  bounced: { label: 'Email Bounced', bg: '#fff1f2', fg: '#be123c', border: '#fecdd3', icon: 'alert' },
 }
 
-function Stage({ value }) {
-  const [bg, fg] = STAGE_STYLE[value] || ['#f3f4f6', '#374151']
+function StageBadge({ value }) {
+  const conf = STAGE_CONFIG[value] || { label: value.replace(/_/g, ' '), bg: '#f1f5f9', fg: '#475569', border: '#e2e8f0', icon: 'activity' }
   return (
-    <span style={{
-      background: bg, color: fg, borderRadius: 999, padding: '2px 10px',
-      fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap',
-    }}>
-      {value.replace(/_/g, ' ')}
+    <span
+      className="badge"
+      style={{
+        background: conf.bg,
+        color: conf.fg,
+        border: `1px solid ${conf.border}`,
+      }}
+    >
+      <Icon name={conf.icon} size={12} />
+      <span>{conf.label}</span>
     </span>
   )
 }
 
-const fmtDate = (s) =>
-  s ? new Date(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'
+const fmtDate = (s) => {
+  if (!s) return '—'
+  const d = new Date(s)
+  const diffDays = Math.round((new Date().getTime() - d.getTime()) / (1000 * 3600 * 24))
+  if (diffDays === 0) return 'Today'
+  if (diffDays === 1) return 'Yesterday'
+  if (diffDays < 7) return `${diffDays}d ago`
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+}
 
 export default function App() {
   const [data, setData] = useState(null)
@@ -35,7 +48,9 @@ export default function App() {
   const [busy, setBusy] = useState(null)
   const [reviewId, setReviewId] = useState(null)
   const [bulk, setBulk] = useState(null)
-  const [sendAt, setSendAt] = useState('') // datetime-local value; '' = send now
+  const [sendAt, setSendAt] = useState('')
+  const [filterTab, setFilterTab] = useState('all') // 'all' | 'pending' | 'sent' | 'replied' | 'inactive'
+  const [searchQuery, setSearchQuery] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -46,12 +61,15 @@ export default function App() {
     }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    load()
+  }, [load])
 
-  // Track a background send-all run; poll while it's going.
+  // Track background bulk sending
   useEffect(() => {
     api.sendAllStatus().then(setBulk).catch(() => {})
   }, [])
+
   useEffect(() => {
     if (!bulk?.running) return
     const t = setInterval(async () => {
@@ -59,8 +77,10 @@ export default function App() {
         const s = await api.sendAllStatus()
         setBulk(s)
         if (!s.running) load()
-      } catch { /* transient — next tick retries */ }
-    }, 10000)
+      } catch {
+        /* transient */
+      }
+    }, 8000)
     return () => clearInterval(t)
   }, [bulk?.running, load])
 
@@ -68,13 +88,22 @@ export default function App() {
     const n = data?.pending_count || 0
     if (!n) return
     const when = sendAt ? new Date(sendAt) : null
-    const start = when ? `starting ${when.toLocaleString()}` : 'starting now'
-    if (!window.confirm(`Approve and send all ${n} pending drafts, ${start}? They go out one at a time, 1–3 minutes apart (about ${Math.round(n * 2)} min total).`)) return
+    const start = when ? `starting ${when.toLocaleString()}` : 'starting right now'
+    if (
+      !window.confirm(
+        `Approve and dispatch all ${n} pending draft(s), ${start}?\n\nEmails will send sequentially with 1–3 minute human-like jitter to protect your domain reputation (~${Math.round(
+          n * 2
+        )} minutes total).`
+      )
+    )
+      return
     setError(null)
     try {
       setBulk(await api.sendAll(when ? when.toISOString() : null))
       setSendAt('')
-    } catch (e) { setError(e.message) }
+    } catch (e) {
+      setError(e.message)
+    }
   }
 
   async function run(label, fn) {
@@ -90,172 +119,955 @@ export default function App() {
     }
   }
 
+  // Filter & Search Logic
+  const filteredRows = useMemo(() => {
+    if (!data?.rows) return []
+    return data.rows.filter((r) => {
+      // Search match
+      const q = searchQuery.toLowerCase().trim()
+      const matchesSearch =
+        !q ||
+        r.company?.toLowerCase().includes(q) ||
+        r.contact_name?.toLowerCase().includes(q) ||
+        r.contact_email?.toLowerCase().includes(q) ||
+        r.role?.toLowerCase().includes(q)
+
+      if (!matchesSearch) return false
+
+      // Tab match
+      if (filterTab === 'pending') return r.pending_drafts && r.pending_drafts.length > 0
+      if (filterTab === 'sent') return r.stage === 'sent'
+      if (filterTab === 'replied')
+        return r.stage === 'recruiter_reply' || r.stage === 'interview_request'
+      if (filterTab === 'inactive')
+        return (
+          r.stage === 'ghosted_dead' || r.stage === 'rejection' || r.stage === 'bounced'
+        )
+      return true
+    })
+  }, [data?.rows, filterTab, searchQuery])
+
+  // Funnel Analytics Metrics
+  const stats = useMemo(() => {
+    if (!data) return null
+    const total = data.rows.length
+    const pending = data.pending_count || 0
+    const inFlight = data.rows.filter((r) => r.stage === 'sent').length
+    const positiveReplies = data.rows.filter(
+      (r) => r.stage === 'recruiter_reply' || r.stage === 'interview_request'
+    ).length
+    const interviews = data.rows.filter((r) => r.stage === 'interview_request').length
+    const sendsToday = data.sends_today || 0
+    const dailyCap = data.daily_cap || 100
+    const responseRate = total > 0 ? Math.round((positiveReplies / total) * 100) : 0
+
+    return { total, pending, inFlight, positiveReplies, interviews, sendsToday, dailyCap, responseRate }
+  }, [data])
+
   if (reviewId) {
     return (
       <DraftReview
         draftId={reviewId}
-        onClose={() => { setReviewId(null); load() }}
+        onClose={() => {
+          setReviewId(null)
+          load()
+        }}
       />
     )
   }
 
   return (
-    <div style={{ maxWidth: 1100, margin: '0 auto', padding: 24 }}>
-      <header style={{ display: 'flex', alignItems: 'baseline', gap: 16, marginBottom: 20 }}>
-        <h1 style={{ margin: 0, fontSize: 22 }}>Applier</h1>
-        {data && (
-          <span style={{ color: 'var(--muted)' }}>
-            {data.pending_count} pending approval{data.pending_count === 1 ? '' : 's'} ·
-            {' '}sent today {data.sends_today}/{data.daily_cap}
-          </span>
-        )}
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-          {bulk?.running ? (
-            <button onClick={async () => setBulk(await api.sendAllStop())}>
-              {bulk.scheduled_for ? 'Cancel schedule' : 'Stop sending'}
-            </button>
-          ) : (
-            <>
-              <input type="datetime-local" value={sendAt} title="Send at (leave empty to send now)"
-                onChange={(e) => setSendAt(e.target.value)} />
-              <button className="primary" onClick={sendAll}
-                disabled={!!busy || !data?.pending_count}>
-                {sendAt ? 'Schedule' : 'Approve & send'} all
-                {data?.pending_count ? ` (${data.pending_count})` : ''}
-              </button>
-            </>
-          )}
-          <button onClick={() => run('poll', api.pollReplies)} disabled={!!busy}>
-            {busy === 'poll' ? 'Checking…' : 'Check replies'}
+    <div style={{ maxWidth: 1180, margin: '0 auto', padding: '24px 20px 60px' }}>
+      {/* Top Navigation Bar */}
+      <header
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 24,
+          paddingBottom: 16,
+          borderBottom: '1px solid var(--border)',
+          flexWrap: 'wrap',
+          gap: 16,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 'var(--radius-md)',
+              background: 'linear-gradient(135deg, #2563eb, #7c3aed)',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 2px 4px rgba(37,99,235,0.2)',
+            }}
+          >
+            <Icon name="send" size={20} />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>
+                ColdEmailAgent
+              </h1>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: 'var(--success)',
+                  background: 'var(--success-subtle)',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  border: '1px solid var(--success-border)',
+                }}
+              >
+                <span
+                  className="pulse"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: 'var(--success)',
+                  }}
+                />
+                Active
+              </span>
+            </div>
+            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: 12.5 }}>
+              Autonomous Recruitment Outreach &amp; Application Pipeline
+            </p>
+          </div>
+        </div>
+
+        {/* Global Action Buttons */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            onClick={() => run('poll', api.pollReplies)}
+            disabled={!!busy}
+            title="Poll Gmail inbox for recruiter responses"
+          >
+            <Icon
+              name="inbox"
+              size={14}
+              className={busy === 'poll' ? 'spinner' : ''}
+              color="var(--primary)"
+            />
+            {busy === 'poll' ? 'Checking…' : 'Check Replies'}
           </button>
-          <button onClick={() => run('ghost', api.checkGhosting)} disabled={!!busy}>
-            {busy === 'ghost' ? 'Running…' : 'Run nudge sweep'}
+
+          <button
+            onClick={() => run('ghost', api.checkGhosting)}
+            disabled={!!busy}
+            title="Scan for cold threads and stage follow-up nudges"
+          >
+            <Icon
+              name="clock"
+              size={14}
+              className={busy === 'ghost' ? 'spinner' : ''}
+              color="var(--warning)"
+            />
+            {busy === 'ghost' ? 'Evaluating…' : 'Nudge Sweep'}
           </button>
-          <button onClick={load} disabled={!!busy}>Refresh</button>
+
+          <button
+            onClick={load}
+            disabled={!!busy}
+            className="btn-ghost"
+            title="Refresh pipeline status"
+          >
+            <Icon
+              name="refresh"
+              size={14}
+              className={busy === 'refresh' ? 'spinner' : ''}
+            />
+            Refresh
+          </button>
         </div>
       </header>
 
-      {bulk && bulk.total > 0 && (
-        <div style={{
-          background: bulk.running ? '#eef6ff' : '#f0fdf4', border: '1px solid var(--border)',
-          borderRadius: 8, padding: '10px 12px', marginBottom: 16, fontSize: 14,
-        }}>
-          {bulk.scheduled_for
-            ? `Scheduled: ${bulk.total} drafts start sending ${new Date(bulk.scheduled_for).toLocaleString()}`
-            : <>{bulk.running ? 'Sending' : 'Last bulk send'}: {bulk.sent}/{bulk.total} sent</>}
-          {bulk.skipped ? ` · ${bulk.skipped} skipped` : ''}
-          {bulk.failed ? ` · ${bulk.failed} failed` : ''}
-          {bulk.running && bulk.next_send_at &&
-            ` · next at ${new Date(bulk.next_send_at).toLocaleTimeString()}`}
-          {bulk.last_error && <div style={{ color: 'var(--danger)', marginTop: 4 }}>{bulk.last_error}</div>}
-        </div>
-      )}
-
+      {/* Error Alert */}
       {error && (
-        <div style={{
-          background: '#fef2f2', color: 'var(--danger)', border: '1px solid #fecaca',
-          borderRadius: 8, padding: '10px 12px', marginBottom: 16,
-        }}>
-          {error}
+        <div
+          style={{
+            background: 'var(--danger-subtle)',
+            color: 'var(--danger)',
+            border: '1px solid var(--danger-border)',
+            borderRadius: 'var(--radius-md)',
+            padding: '12px 16px',
+            marginBottom: 20,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          <Icon name="alert" size={18} />
+          <span style={{ fontWeight: 500 }}>{error}</span>
         </div>
       )}
 
+      {/* KPI Stats Cards */}
+      {stats && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: 16,
+            marginBottom: 24,
+          }}
+        >
+          {/* Card 1: Pending Review */}
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '16px 20px',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)', fontSize: 12.5, fontWeight: 600 }}>
+                PENDING REVIEW
+              </span>
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  background: stats.pending > 0 ? 'var(--warning-subtle)' : 'var(--bg-card-subtle)',
+                  color: stats.pending > 0 ? 'var(--warning)' : 'var(--text-muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="clock" size={15} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 26, fontWeight: 700, color: 'var(--text-main)' }}>
+                {stats.pending}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>drafts ready</span>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              {stats.pending > 0 ? (
+                <span
+                  style={{
+                    fontSize: 12,
+                    color: 'var(--warning)',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => setFilterTab('pending')}
+                >
+                  Action needed: Review drafts →
+                </span>
+              ) : (
+                <span style={{ fontSize: 12, color: 'var(--success)' }}>
+                  All clear! Pipeline up to date
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Card 2: Today's Dispatch Quota */}
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '16px 20px',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)', fontSize: 12.5, fontWeight: 600 }}>
+                TODAY'S SEND CAP
+              </span>
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  background: 'var(--primary-subtle)',
+                  color: 'var(--primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="send" size={15} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 26, fontWeight: 700, color: 'var(--text-main)' }}>
+                {stats.sendsToday}
+              </span>
+              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                / {stats.dailyCap} max
+              </span>
+            </div>
+            {/* Progress bar */}
+            <div
+              style={{
+                width: '100%',
+                height: 6,
+                background: 'var(--border)',
+                borderRadius: 999,
+                marginTop: 10,
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.min(100, (stats.sendsToday / stats.dailyCap) * 100)}%`,
+                  height: '100%',
+                  background: 'var(--primary)',
+                  borderRadius: 999,
+                  transition: 'width 0.4s ease',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Card 3: In-Flight Outreach */}
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '16px 20px',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)', fontSize: 12.5, fontWeight: 600 }}>
+                ACTIVE PIPELINE
+              </span>
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  background: 'var(--bg-card-subtle)',
+                  color: 'var(--text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="building" size={15} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 26, fontWeight: 700, color: 'var(--text-main)' }}>
+                {stats.total}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                applications ({stats.inFlight} awaiting reply)
+              </span>
+            </div>
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+              Monitored via Gmail OAuth
+            </div>
+          </div>
+
+          {/* Card 4: Positive Replies & Interviews */}
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '16px 20px',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <span style={{ color: 'var(--text-muted)', fontSize: 12.5, fontWeight: 600 }}>
+                INTERVIEWS &amp; REPLIES
+              </span>
+              <div
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  background: 'var(--success-subtle)',
+                  color: 'var(--success)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="checkCircle" size={15} />
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <span style={{ fontSize: 26, fontWeight: 700, color: 'var(--success)' }}>
+                {stats.positiveReplies}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                ({stats.interviews} interviews)
+              </span>
+            </div>
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--success)', fontWeight: 500 }}>
+              {stats.responseRate}% response rate
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Sending & Scheduling Action Banner */}
+      {data?.pending_count > 0 && !bulk?.running && (
+        <div
+          style={{
+            background: 'linear-gradient(to right, #eff6ff, #f5f3ff)',
+            border: '1px solid #bfdbfe',
+            borderRadius: 'var(--radius-lg)',
+            padding: '16px 20px',
+            marginBottom: 24,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 16,
+            boxShadow: 'var(--shadow-sm)',
+          }}
+        >
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Icon name="sparkles" size={18} color="var(--primary)" />
+              <strong style={{ fontSize: 15, color: '#1e3a8a' }}>
+                {data.pending_count} outreach draft(s) ready for dispatch
+              </strong>
+            </div>
+            <p style={{ margin: '4px 0 0', color: '#3b82f6', fontSize: 13 }}>
+              You can review drafts individually below, or batch-approve and dispatch them with
+              safe rate-limiting.
+            </p>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <input
+              type="datetime-local"
+              value={sendAt}
+              onChange={(e) => setSendAt(e.target.value)}
+              title="Leave empty to send immediately"
+              style={{ width: 'auto', background: '#ffffff', fontSize: 12.5 }}
+            />
+            <button
+              className="btn-primary"
+              onClick={sendAll}
+              disabled={!!busy}
+              style={{ fontWeight: 600 }}
+            >
+              <Icon name="send" size={14} />
+              {sendAt ? 'Schedule Batch' : 'Approve & Send All'} ({data.pending_count})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Active Bulk Send Monitor Banner */}
+      {bulk && bulk.total > 0 && (
+        <div
+          style={{
+            background: bulk.running ? '#eff6ff' : '#f0fdf4',
+            border: `1px solid ${bulk.running ? '#bfdbfe' : '#bbf7d0'}`,
+            borderRadius: 'var(--radius-lg)',
+            padding: '16px 20px',
+            marginBottom: 24,
+            boxShadow: 'var(--shadow-sm)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 8,
+              flexWrap: 'wrap',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {bulk.running ? (
+                <Icon name="refresh" size={18} className="spinner" color="var(--primary)" />
+              ) : (
+                <Icon name="checkCircle" size={18} color="var(--success)" />
+              )}
+              <strong style={{ fontSize: 14 }}>
+                {bulk.scheduled_for
+                  ? `Scheduled: ${bulk.total} drafts set to begin ${new Date(
+                      bulk.scheduled_for
+                    ).toLocaleString()}`
+                  : bulk.running
+                  ? `Dispatching in Progress: ${bulk.sent} of ${bulk.total} emails delivered`
+                  : `Bulk Send Finished: ${bulk.sent} sent`}
+              </strong>
+            </div>
+
+            {bulk.running && (
+              <button
+                className="btn-danger btn-sm"
+                onClick={async () => setBulk(await api.sendAllStop())}
+              >
+                <Icon name="stop" size={12} />
+                {bulk.scheduled_for ? 'Cancel Schedule' : 'Pause / Stop Sending'}
+              </button>
+            )}
+          </div>
+
+          {/* Running Progress Bar */}
+          {bulk.running && (
+            <div
+              style={{
+                width: '100%',
+                height: 8,
+                background: '#dbeafe',
+                borderRadius: 999,
+                overflow: 'hidden',
+                margin: '10px 0',
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.round((bulk.sent / bulk.total) * 100)}%`,
+                  height: '100%',
+                  background: 'var(--primary)',
+                  borderRadius: 999,
+                  transition: 'width 0.5s ease',
+                }}
+              />
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+            {bulk.next_send_at && bulk.running && (
+              <span>
+                Next email queued for:{' '}
+                <strong>{new Date(bulk.next_send_at).toLocaleTimeString()}</strong> (jitter spacing) ·{' '}
+              </span>
+            )}
+            {bulk.skipped ? <span>{bulk.skipped} skipped · </span> : null}
+            {bulk.failed ? <span style={{ color: 'var(--danger)' }}>{bulk.failed} failed</span> : null}
+          </div>
+          {bulk.last_error && (
+            <div style={{ color: 'var(--danger)', fontSize: 12, marginTop: 6 }}>
+              Last error: {bulk.last_error}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Manual Contact Add Drawer */}
       <AddContact onDrafted={load} />
 
-      {!data ? (
-        <p style={{ color: 'var(--muted)' }}>Loading…</p>
-      ) : (
-        <>
-          <section style={{
-            background: 'var(--panel)', border: '1px solid var(--border)',
-            borderRadius: 10, overflow: 'hidden',
-          }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+      {/* Applications Pipeline Section */}
+      <section
+        style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--radius-lg)',
+          boxShadow: 'var(--shadow-sm)',
+          overflow: 'hidden',
+          marginBottom: 32,
+        }}
+      >
+        {/* Table Controls Header: Tabs & Search */}
+        <div
+          style={{
+            padding: '16px 20px',
+            borderBottom: '1px solid var(--border)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            background: '#fafbfc',
+          }}
+        >
+          {/* Filter Tabs */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {[
+              { id: 'all', label: 'All Applications' },
+              { id: 'pending', label: 'Needs Review', count: stats?.pending },
+              { id: 'sent', label: 'In Flight', count: stats?.inFlight },
+              { id: 'replied', label: 'Replies & Interviews', count: stats?.positiveReplies },
+              { id: 'inactive', label: 'Archived / Dead' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setFilterTab(tab.id)}
+                className={filterTab === tab.id ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}
+                style={{ borderRadius: 'var(--radius-full)' }}
+              >
+                <span>{tab.label}</span>
+                {tab.count != null && tab.count > 0 && (
+                  <span
+                    style={{
+                      background: filterTab === tab.id ? 'rgba(255,255,255,0.25)' : 'var(--border)',
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      fontSize: 11,
+                    }}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {/* Search Input */}
+          <div style={{ position: 'relative', minWidth: 240 }}>
+            <div
+              style={{
+                position: 'absolute',
+                left: 10,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              <Icon name="search" size={14} />
+            </div>
+            <input
+              type="text"
+              placeholder="Search company or recruiter…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{ paddingLeft: 32, height: 34, fontSize: 12.5 }}
+            />
+          </div>
+        </div>
+
+        {/* Applications Data Table */}
+        {!data ? (
+          <div
+            style={{
+              padding: 40,
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <Icon name="refresh" size={24} className="spinner" color="var(--primary)" />
+            <span style={{ color: 'var(--text-muted)' }}>Loading outreach applications…</span>
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
               <thead>
-                <tr style={{ background: '#fafbfc', textAlign: 'left' }}>
-                  {['Company', 'Contact', 'Stage', 'Last contact', 'Silent', 'Pending'].map((h) => (
-                    <th key={h} style={{
-                      padding: '10px 12px', fontSize: 12, color: 'var(--muted)',
-                      borderBottom: '1px solid var(--border)', fontWeight: 600,
-                    }}>{h}</th>
-                  ))}
+                <tr style={{ background: '#fafbfc', borderBottom: '1px solid var(--border)' }}>
+                  {['Company', 'Contact Recruiter', 'Pipeline Stage', 'Last Activity', 'Silence', 'Action'].map(
+                    (h) => (
+                      <th
+                        key={h}
+                        style={{
+                          padding: '12px 16px',
+                          fontSize: 12,
+                          color: 'var(--text-muted)',
+                          fontWeight: 600,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.04em',
+                        }}
+                      >
+                        {h}
+                      </th>
+                    )
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {data.rows.length === 0 && (
-                  <tr><td colSpan={6} style={{ padding: 20, color: 'var(--muted)' }}>
-                    No applications yet.
-                  </td></tr>
-                )}
-                {data.rows.map((r) => (
-                  <tr key={r.application_id} style={{ borderBottom: '1px solid var(--border)' }}>
-                    <td style={{ padding: '10px 12px', fontWeight: 600 }}>{r.company}</td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <div>{r.contact_name || '—'}</div>
-                      <div style={{ color: 'var(--muted)', fontSize: 12 }}>{r.contact_email || 'no contact'}</div>
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      <Stage value={r.stage} />
-                      {r.last_reply_class && (
-                        <div style={{ color: 'var(--muted)', fontSize: 11, marginTop: 2 }}>
-                          last reply: {r.last_reply_class.replace(/_/g, ' ')}
+                {filteredRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ padding: '40px 20px', textAlign: 'center' }}>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>
+                        <Icon name="inbox" size={32} color="#cbd5e1" />
+                        <div style={{ marginTop: 8, fontWeight: 500 }}>
+                          {searchQuery
+                            ? `No applications matched "${searchQuery}"`
+                            : 'No applications in this category yet'}
                         </div>
-                      )}
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>{fmtDate(r.last_contact_at)}</td>
-                    <td style={{ padding: '10px 12px', color: 'var(--muted)' }}>
-                      {r.business_days_silent == null ? '—' : `${r.business_days_silent} bd`}
-                    </td>
-                    <td style={{ padding: '10px 12px' }}>
-                      {r.pending_drafts.length === 0 ? (
-                        <span style={{ color: 'var(--muted)' }}>—</span>
-                      ) : (
-                        r.pending_drafts.map((d) => (
-                          <button key={d.id} className="primary" style={{ marginRight: 6 }}
-                            onClick={() => setReviewId(d.id)}>
-                            Review {d.type}
-                          </button>
-                        ))
-                      )}
+                        <div style={{ fontSize: 12, marginTop: 4 }}>
+                          Add a new contact above to begin outreach.
+                        </div>
+                      </div>
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filteredRows.map((r) => (
+                    <tr
+                      key={r.application_id}
+                      style={{
+                        borderBottom: '1px solid var(--border)',
+                        transition: 'background 0.15s ease',
+                      }}
+                      onMouseEnter={(e) => (e.currentTarget.style.background = '#fcfdfe')}
+                      onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+                    >
+                      {/* Company */}
+                      <td style={{ padding: '14px 16px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'var(--bg-card-subtle)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-secondary)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontWeight: 700,
+                              fontSize: 13,
+                            }}
+                          >
+                            {r.company?.charAt(0).toUpperCase() || 'C'}
+                          </div>
+                          <div>
+                            <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>
+                              {r.company}
+                            </div>
+                            {r.role && (
+                              <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                                {r.role}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* Contact */}
+                      <td style={{ padding: '14px 16px' }}>
+                        <div style={{ fontWeight: 500 }}>{r.contact_name || '—'}</div>
+                        <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                          {r.contact_email ? (
+                            <a
+                              href={`mailto:${r.contact_email}`}
+                              style={{ color: 'inherit', textDecoration: 'none' }}
+                            >
+                              {r.contact_email}
+                            </a>
+                          ) : (
+                            'No contact on file'
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Stage */}
+                      <td style={{ padding: '14px 16px' }}>
+                        <StageBadge value={r.stage} />
+                        {r.last_reply_class && (
+                          <div
+                            style={{
+                              color: 'var(--text-secondary)',
+                              fontSize: 11.5,
+                              marginTop: 4,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            <Icon name="inbox" size={12} color="var(--primary)" />
+                            Reply: {r.last_reply_class.replace(/_/g, ' ')}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Last Activity */}
+                      <td style={{ padding: '14px 16px', fontSize: 13, color: 'var(--text-secondary)' }}>
+                        {fmtDate(r.last_contact_at || r.sent_at)}
+                      </td>
+
+                      {/* Silence Indicator */}
+                      <td style={{ padding: '14px 16px', fontSize: 13 }}>
+                        {r.business_days_silent == null ? (
+                          <span style={{ color: 'var(--text-muted)' }}>—</span>
+                        ) : (
+                          <span
+                            style={{
+                              color:
+                                r.business_days_silent >= 5
+                                  ? 'var(--warning)'
+                                  : 'var(--text-secondary)',
+                              fontWeight: r.business_days_silent >= 5 ? 600 : 400,
+                            }}
+                          >
+                            {r.business_days_silent} bd silent
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Pending Draft Action */}
+                      <td style={{ padding: '14px 16px' }}>
+                        {r.pending_drafts.length === 0 ? (
+                          <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>Up to date</span>
+                        ) : (
+                          r.pending_drafts.map((d) => (
+                            <button
+                              key={d.id}
+                              className="btn-primary btn-sm"
+                              onClick={() => setReviewId(d.id)}
+                              style={{ fontWeight: 600 }}
+                            >
+                              <Icon name="sparkles" size={13} />
+                              Review {d.type}
+                            </button>
+                          ))
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
-          </section>
+          </div>
+        )}
+      </section>
 
-          {data.companies_without_application.length > 0 && (
-            <section style={{ marginTop: 24 }}>
-              <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>Companies without an application</h2>
-              <div style={{
-                background: 'var(--panel)', border: '1px solid var(--border)',
-                borderRadius: 10, padding: 12,
-              }}>
-                {data.companies_without_application.map((c) => (
-                  <div key={c.company_id} style={{
-                    display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0',
-                  }}>
-                    <strong style={{ minWidth: 160 }}>{c.company}</strong>
-                    <span style={{ color: 'var(--muted)', flex: 1 }}>
-                      {c.contact_email || 'no contact found'}
-                    </span>
+      {/* Target Companies Discovery Queue */}
+      {data?.companies_without_application?.length > 0 && (
+        <section
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-lg)',
+            padding: 20,
+            boxShadow: 'var(--shadow-sm)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 16,
+              paddingBottom: 12,
+              borderBottom: '1px solid var(--border)',
+            }}
+          >
+            <div>
+              <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+                Target Discovery Queue ({data.companies_without_application.length})
+              </h2>
+              <span style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+                Companies identified for outreach. Generate an AI draft or discover lead contacts.
+              </span>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+              gap: 12,
+            }}
+          >
+            {data.companies_without_application.map((c) => (
+              <div
+                key={c.company_id}
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-md)',
+                  padding: 14,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  background: '#fafbfc',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{c.company}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                     {c.contact_email ? (
-                      <button disabled={!!busy}
-                        onClick={() => run(`gen${c.company_id}`, () => api.generateDrafts([c.company_id]))}>
-                        {busy === `gen${c.company_id}` ? 'Drafting…' : 'Draft outreach'}
-                      </button>
+                      <span style={{ color: 'var(--success)', fontWeight: 500 }}>
+                        ✓ {c.contact_email}
+                      </span>
                     ) : (
-                      <button disabled={!!busy}
-                        onClick={() => run(`disc${c.company_id}`, () => api.discover(c.company_id))}>
-                        {busy === `disc${c.company_id}` ? 'Searching…' : 'Find contact'}
-                      </button>
+                      'No verified email'
                     )}
                   </div>
-                ))}
+                </div>
+
+                <div>
+                  {c.contact_email ? (
+                    <button
+                      className="btn-primary btn-sm"
+                      disabled={!!busy}
+                      onClick={() =>
+                        run(`gen${c.company_id}`, () =>
+                          api.generateDrafts([c.company_id])
+                        )
+                      }
+                    >
+                      {busy === `gen${c.company_id}` ? (
+                        <Icon name="refresh" size={13} className="spinner" />
+                      ) : (
+                        <Icon name="sparkles" size={13} />
+                      )}
+                      Draft
+                    </button>
+                  ) : (
+                    <button
+                      className="btn-sm"
+                      disabled={!!busy}
+                      onClick={() =>
+                        run(`disc${c.company_id}`, () =>
+                          api.discover(c.company_id)
+                        )
+                      }
+                    >
+                      {busy === `disc${c.company_id}` ? (
+                        <Icon name="refresh" size={13} className="spinner" />
+                      ) : (
+                        <Icon name="search" size={13} />
+                      )}
+                      Find Lead
+                    </button>
+                  )}
+                </div>
               </div>
-            </section>
-          )}
-        </>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   )

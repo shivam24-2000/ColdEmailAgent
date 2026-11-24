@@ -1,7 +1,5 @@
 """Manual job triggers + reply-event inspection (Phase 4)."""
 
-import threading
-
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,29 +15,20 @@ router = APIRouter(prefix="/api", tags=["jobs"])
 
 @router.get("/jobs/status")
 def jobs_status():
-    """Are the scheduled jobs alive, when do they next fire, what happened last?
+    """When do the scheduled jobs next fire, and what happened last?
 
-    Answers "did the pipeline run today?" without SSH access to the logs.
+    Answers "did the pipeline run today?" without access to the logs. Jobs are
+    driven by /api/cron/tick, so "running" here means "has ticked recently".
     """
-    from ..main import scheduler  # imported lazily to avoid a circular import
+    from .. import scheduler
 
     now = datetime.now(timezone.utc)
-    jobs = []
-    for j in scheduler.get_jobs():
-        nxt = getattr(j, "next_run_time", None)
-        jobs.append(
-            {
-                "id": j.id,
-                "trigger": str(j.trigger),
-                "next_run": nxt.isoformat(timespec="seconds") if nxt else None,
-                "in_seconds": int((nxt - now).total_seconds()) if nxt else None,
-            }
-        )
+    last_runs = job_log.status()
     return {
-        "scheduler_running": scheduler.running,
+        "scheduler_running": True,
         "now_utc": now.isoformat(timespec="seconds"),
-        "jobs": jobs,
-        "last_runs": job_log.status(),
+        "jobs": scheduler.schedule_status(),
+        "last_runs": last_runs,
         "llm_spend": llm.spend(),
     }
 
@@ -65,21 +54,19 @@ def trigger_daily_outreach(
 ):
     """Work today's batch from the company queue. Stages drafts; never sends.
 
-    A full 50-company batch takes far longer than the tunnel's request timeout,
-    so ``background=true`` returns immediately; the outcome lands in job status.
+    Serverless requests can't outlive their response, so this works for up to
+    ~3 minutes and returns; ``partial=true`` in the result means it ran out of
+    time, and calling again continues with the next companies. ``background`` is
+    accepted for compatibility and ignored.
     """
-    kwargs = dict(limit=limit, min_priority=min_priority, max_priority=max_priority)
-    if not background:
-        return jobs.daily_outreach(**kwargs)
+    import time
 
-    def run():
-        try:
-            job_log.record("daily_outreach", result=jobs.daily_outreach(**kwargs))
-        except Exception as e:  # noqa: BLE001
-            job_log.record("daily_outreach", error=f"{type(e).__name__}: {e}")
-
-    threading.Thread(target=run, daemon=True).start()
-    return {"started": True, "limit": limit}
+    return jobs.daily_outreach(
+        limit=limit,
+        min_priority=min_priority,
+        max_priority=max_priority,
+        deadline=time.monotonic() + 170,
+    )
 
 
 @router.post("/queue/bulk")
