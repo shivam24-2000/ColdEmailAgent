@@ -39,15 +39,19 @@ def upload_resumes() -> None:
     if not pdfs:
         print(f"! no resume_*.pdf found in {d} — drafting will fail until you add some")
         return
+    # Recipients see this filename, so use the candidate's name rather than
+    # the internal resume_<variant>.pdf naming.
+    name = "_".join((settings.candidate_name or "").split())
     db = SessionLocal()
     try:
         for p in pdfs:
             variant = p.stem.removeprefix("resume_")
+            filename = f"{name}_Resume.pdf" if name else p.name
             row = db.get(ResumeFile, variant)
             if row is None:
-                db.add(ResumeFile(variant=variant, filename=p.name, data=p.read_bytes()))
+                db.add(ResumeFile(variant=variant, filename=filename, data=p.read_bytes()))
             else:
-                row.filename, row.data = p.name, p.read_bytes()
+                row.filename, row.data = filename, p.read_bytes()
             print(f"  resume '{variant}' <- {p.name} ({p.stat().st_size // 1024} KB)")
         db.commit()
     finally:

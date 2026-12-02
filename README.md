@@ -1,6 +1,6 @@
 # ColdEmailAgent
 
-An autonomous, AI-driven cold outreach and job application lifecycle platform. ColdEmailAgent automates the end-to-end recruitment pipeline—from discovering recruiter and engineering leads, crafting hyper-personalized email pitches with Claude, staging drafts for human review, dispatching via Gmail API with human-like jitter, to monitoring replies and triggering smart follow-ups.
+An AI-assisted cold outreach and job application pipeline. You give it a list of target companies; every weekday it finds a hiring contact at each one, has Claude draft a personalized email with your resume attached, and stages the drafts for your review. Approved emails go out from your own Gmail with human-like spacing, replies are tracked and classified, and silent applications get follow-up drafts. Nothing is ever sent without your approval.
 
 ---
 
@@ -21,8 +21,8 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
             ┌─────────────────┴─┐        │       ┌───┴─────────────────┐
             │   Discovery &     │        │       │   Gmail OAuth 2.0   │
             │   Verification    │        │       │   Service           │
-            │  (Hunter, Scraping│        │       │  (Drafting, Sending,│
-            │   DNS / MX verify)│        │       │   Polling, Labels)  │
+            │ (Scraping, Hunter,│        │       │  (Sending, Reply    │
+            │ careers@ fallback)│        │       │   Polling, Labels)  │
             └───────────────────┘        │       └───┬─────────────────┘
                                          │           │
             ┌───────────────────┐        │           │
@@ -41,44 +41,46 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
 
 ## Key Features
 
-- **Lead & Contact Discovery**:
-  - Multi-tier discovery engine combining **Hunter.io API**, custom **BeautifulSoup** web scraping on company team/about pages, and pattern-based email synthesis (`first.last@domain.com`, `first@domain.com`).
-  - Real-time DNS MX record verification and SMTP mailbox checking to eliminate bounces before dispatch.
-  - Fallback to the conventional `careers@<domain>` hiring inbox when nothing is published (domain must have MX records); if it bounces, `hr@<domain>` is queued automatically.
+- **Company Queue & Daily Outreach**:
+  - Add target companies (name, domain, target role, priority) to a queue; on weekdays at `OUTREACH_HOUR` (UTC) the outreach job works through up to `OUTREACH_PER_DAY` of them, lowest priority number first.
+  - For each company it finds a contact, drafts an email and stages it as **pending approval**. It never sends.
 
-- **AI-Powered Cold Outreach Personalization**:
-  - Deep personalization powered by **Anthropic Claude** (default: lightweight `claude-haiku-5-5` at low effort, ~$0.001 per draft).
-  - Matches candidate background, resume details, availability, and portfolio links directly against target company technical challenges, open roles, and recent news.
-  - Generates concise, engaging cold pitches with custom subject lines.
+- **Contact Discovery** (free tiers first):
+  1. A named person's address published on the company's own pages (BeautifulSoup scraping of team/about/careers pages, respecting `robots.txt`).
+  2. Names from the team page plus pattern-guessed addresses (`first.last@`, …), accepted only when a mailbox-level verifier confirms them.
+  3. **Hunter.io** domain search, when `HUNTER_ENABLED=true` and a key is set.
+  4. A hiring or general inbox published on the site (`careers@`, `talent@`, `info@`).
+  5. The conventional `careers@<domain>` inbox when nothing is published, if the domain has MX records. If it bounces, `hr@<domain>` is queued automatically.
+
+  The free MX check proves a domain accepts mail, not that a mailbox exists; bounces are detected by the reply poller and never followed up.
+
+- **AI-Personalized Emails**:
+  - Drafted by **Anthropic Claude** (default `claude-haiku-5-5` at low effort, about $0.001 per draft).
+  - Grounded in your resume text and the company's own website (homepage, about, product and careers pages); the prompt forbids inventing products, metrics or connections.
+  - Your resume PDF is attached to every outreach email; follow-ups reply in the same thread without re-attaching it.
 
 - **Human-in-the-Loop Review Dashboard**:
-  - Interactive, modern React single-page application, protected by a dashboard password.
-  - Review, edit, approve, or reject drafts prior to dispatching.
-  - Scheduled bulk sending queue with progress polling and live application status funnel.
+  - React single-page app behind a password login, with logout.
+  - Review, edit, approve or reject each draft, or **Approve all** to send the whole batch now or at a scheduled time.
+  - Live funnel of every application's stage, bulk-send progress, and manual triggers for reply checks and the follow-up sweep.
 
-- **Native Gmail OAuth 2.0 Integration**:
-  - Connects directly to personal Gmail via Google Cloud OAuth 2.0 Desktop app flow.
-  - Dispatches emails from your authenticated inbox.
-  - Creates dedicated labels (`ColdEmailer`) and maintains full email thread persistence (`gmail_thread_id`).
+- **Gmail Integration**:
+  - OAuth 2.0 (Desktop app flow) with the `gmail.modify` scope; mail is sent from your own inbox.
+  - Sent outreach is labelled `GhostWatch/Sent` and tracked by `gmail_thread_id`.
 
-- **Automated Reply Classification & Event Tracking**:
-  - Periodic polling of Gmail threads, driven by a cron "tick" endpoint (Vercel Cron / Supabase `pg_cron`).
-  - LLM-powered reply classification categorizing incoming responses into:
-    - `interview_request`
-    - `recruiter_reply` / `interested`
-    - `referral`
-    - `more_information`
-    - `out_of_office`
-    - `rejection`
+- **Reply Tracking & Classification**:
+  - Every 15 minutes (`REPLY_POLL_MINUTES`) each open thread is checked for new messages.
+  - Bounces and auto-replies are caught by rules; real replies are classified by Claude as `interview_request`, `recruiter_reply`, `rejection` or `other`. The application's stage updates automatically and never downgrades.
 
-- **Smart Nudges & Ghosting Detection**:
-  - Automated follow-up drafts generated after customizable business-day inactivity windows (Nudge 1, Nudge 2).
-  - Automatically identifies dead opportunities and updates stage to `ghosted_dead`.
+- **Follow-ups & Ghosting Detection** (daily sweep at 08:00 UTC):
+  - After `NUDGE1_BUSINESS_DAYS` weekdays of silence, Claude drafts a short follow-up; a second one after `NUDGE2_BUSINESS_DAYS` (`0` disables it). Both wait for approval.
+  - After `NUDGE_DEAD_BUSINESS_DAYS` the application is marked `ghosted_dead` and follow-ups stop. Any reply stops the sequence.
 
-- **Enterprise-Grade Safety Guardrails**:
-  - Hard daily send limits (`DAILY_SEND_CAP`).
-  - Randomized sending delays (1–3 minute jitter) between bulk emails to protect domain sender reputation.
-  - Hard budget caps on LLM spending with rolling accounting windows (`LLM_BUDGET_USD`).
+- **Safety Guardrails**:
+  - Approval gate: one code path sends mail, and only for drafts you approved.
+  - Daily send cap (`DAILY_SEND_CAP`) and 1–3 minute randomized gaps between bulk sends.
+  - Duplicate guard: a cold email is never sent twice to the same address.
+  - Hard cap on Claude spend per rolling window (`LLM_BUDGET_USD`).
 
 ---
 
@@ -193,7 +195,7 @@ cd ColdEmailAgent
 
    | Variable | Description |
    |---|---|
-   | `DATABASE_URL` | Supabase PostgreSQL URI (e.g. `postgresql://postgres:<PASSWORD>@db.<PROJECT_REF>.supabase.co:6543/postgres`) |
+   | `DATABASE_URL` | Supabase PostgreSQL URI. Locally the direct host works; on Vercel use the pooler (`postgresql://postgres.<REF>:<PASSWORD>@aws-…pooler.supabase.com:6543/postgres`) |
    | `ANTHROPIC_API_KEY` | Anthropic API key |
    | `OPENAI_MODEL` | Claude model for reply classification (default: `claude-haiku-5-5`; name kept for compatibility) |
    | `OPENAI_DRAFT_MODEL` | Claude model for drafting (default: `claude-haiku-5-5`) |
@@ -201,7 +203,7 @@ cd ColdEmailAgent
    | `CANDIDATE_NAME` | Your full name |
    | `CANDIDATE_EMAIL` | Your sender email address |
    | `CANDIDATE_PHONE` | Your contact telephone |
-   | `CANDIDATE_LINKS` | Markdown links to GitHub, LinkedIn, Portfolio |
+   | `CANDIDATE_LINKS` | LinkedIn, GitHub and portfolio links, as one line |
    | `CANDIDATE_SCHOOL` | University / Institution |
    | `CANDIDATE_YEAR` | Graduation year or current standing |
    | `CANDIDATE_PRIOR` | Summary of previous work experience |
@@ -209,7 +211,15 @@ cd ColdEmailAgent
    | `GMAIL_CREDENTIALS_FILE` | Path to OAuth client JSON (`credentials.json`) |
    | `DAILY_SEND_CAP` | Maximum emails to dispatch in 24 hours (e.g. `100`) |
    | `REPLY_POLL_MINUTES` | Frequency of inbox polling for candidate threads (e.g. `15`) |
+   | `OUTREACH_ENABLED` | `true` to run the daily outreach job (weekdays only) |
+   | `OUTREACH_PER_DAY` | Companies drafted per weekday (start around 15 to protect your Gmail reputation) |
+   | `OUTREACH_HOUR` | UTC hour the daily outreach starts (`3` = 08:30 IST) |
+   | `NUDGE1_BUSINESS_DAYS` | Weekdays of silence before the first follow-up draft (e.g. `5`) |
+   | `NUDGE2_BUSINESS_DAYS` | Weekdays before the second follow-up (`0` disables) |
+   | `NUDGE_DEAD_BUSINESS_DAYS` | Weekdays before an application is marked `ghosted_dead` |
+   | `HUNTER_ENABLED` / `HUNTER_API_KEY` | Optional Hunter.io contact search |
    | `DASHBOARD_PASSWORD` | Dashboard login password (required on Vercel; optional locally) |
+   | `SESSION_SECRET` | Signs login cookies; change it to sign out every session |
    | `CRON_SECRET` | Bearer token required by `/api/cron/tick` |
    | `GMAIL_TOKEN_JSON` | Contents of `token.json` (Vercel only, where no browser/disk is available) |
 
@@ -239,7 +249,19 @@ cd ColdEmailAgent
 
 ---
 
-### 4. Database Initialization
+### 4. Add Your Resume
+
+Put your resume in `assets/` as `resume_<variant>.pdf` (e.g. `resume_backend_engineer.pdf`; the default variant is `software_engineer`). Each queued company can name the variant to attach. For a Vercel deployment, upload the PDFs to the database (the serverless function has no `assets/` folder):
+
+```bash
+cd backend && ./venv/bin/python -m scripts.prepare_vercel
+```
+
+Emails attach it as `<CANDIDATE_NAME>_Resume.pdf`. Keep `CANDIDATE_*` settings consistent with the resume; Claude may only use facts from the resume.
+
+---
+
+### 5. Database Initialization
 
 ColdEmailAgent utilizes SQLAlchemy to automatically initialize the schema on your Supabase PostgreSQL database on application startup. You can test your connection with:
 
@@ -249,7 +271,7 @@ python -c "from app.db import engine; conn = engine.connect(); print('Connected 
 
 ---
 
-### 5. Running the Application
+### 6. Running the Application
 
 #### Start the FastAPI Backend
 
@@ -276,6 +298,23 @@ npm run dev
 ```
 
 The frontend dashboard will be available at: [http://localhost:5173](http://localhost:5173).
+
+---
+
+## Using the Pipeline
+
+1. **Queue companies.** POST a list to `/api/queue/bulk` (while logged in), for example:
+
+   ```json
+   {"targets": [
+     {"name": "Razorpay", "domain": "razorpay.com", "target_role": "Backend Engineer", "resume_variant": "backend_engineer", "priority": 10}
+   ]}
+   ```
+
+   Lower `priority` numbers are drafted first. `GET /api/queue` shows what's next. For a contact you found yourself (e.g. on LinkedIn), use **Add Contact** in the dashboard, which drafts immediately.
+2. **Review drafts** on the dashboard each morning after the outreach run; edit, reject or approve.
+3. **Send.** Approve one draft to send it now, or **Approve all** to send the batch 1–3 minutes apart (optionally scheduled).
+4. **Track.** Replies, bounces and follow-up drafts appear on the dashboard automatically.
 
 ---
 
@@ -333,4 +372,4 @@ The original setup runs on an Ubuntu VPS (e.g. AWS Lightsail) with **systemd** a
 
 ## License
 
-This project is open-source and available under the [MIT License](LICENSE).
+No license file is included yet; all rights reserved by the author unless one is added.
