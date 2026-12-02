@@ -39,7 +39,7 @@ and distributed systems, currently working as SDE-I at Bank of America. I've bee
 
   At Bank of America, I develop and operate Spring Boot microservices handling nearly 1 million daily requests, \
 focusing on high availability, distributed fault-tolerance (retries, circuit breakers), and SQL performance optimization. \
-I also build AI-powered backend services with LLM orchestration. {{bridge}} I'm currently looking to explore \
+I also optimized Oracle SQL queries and indexes, improving data retrieval performance by 60%. {{bridge}} I'm currently looking to explore \
 Software Engineer / Backend Developer opportunities with your team — {{availability}}.
 
   {{specific_ask}}
@@ -183,7 +183,7 @@ backend microservices and distributed systems (currently at Bank of America). I'
 
   In my current role at Bank of America, I develop and operate microservices handling ~1M daily requests \
 across Docker and OpenShift, optimizing SQL query performance by 60% and implementing fault-tolerant patterns. \
-I also build modern AI-powered backend systems with LLM integration. I'm exploring Software Engineer / \
+Outside work, I built NexCode AI, whose backend integrates the Claude API with multi-model fallback. I'm exploring Software Engineer / \
 Backend Engineer roles — {{availability}}.
 
   {{eager_ask}}

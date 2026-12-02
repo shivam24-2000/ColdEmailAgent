@@ -95,7 +95,8 @@ def discover_contact(
       1. scrape the company's own pages for a named person's address
       2. scrape names off the team page, then pattern-guess + verify
       3. Hunter.io (metered)
-      4. a generic role inbox found while scraping — last resort
+      4. a generic role inbox found while scraping
+      5. careers@<domain> if the domain receives mail (hr@ after a bounce)
     """
     scraped: list[dict] = []
 
@@ -162,7 +163,34 @@ def discover_contact(
                     detail=f"{kind} inbox on {c.get('page')}",
                 )
 
-    return None
+    # --- Strategy 5: a conventional hiring inbox nobody published ---
+    # Many sites render contacts with JavaScript or don't list them at all.
+    # careers@ is the most common hiring inbox; hr@ is tried only after
+    # careers@ bounces (see jobs.poll_replies). The MX check proves the domain
+    # takes mail, not that the mailbox exists, so a bounce is the real test.
+    return guessed_inbox(domain, GUESSED_INBOXES[0])
+
+
+# Tried in this order: the next one is used only when the previous one bounced.
+GUESSED_INBOXES = ("careers", "hr")
+
+
+def guessed_inbox(domain: str, local: str) -> DiscoveredContact | None:
+    """``local@domain`` if the domain accepts mail at all, else None."""
+    domain = (domain or "").strip().lower()
+    if not domain:
+        return None
+    email = f"{local}@{domain}"
+    if not verify._mx_verify(email).deliverable:
+        return None
+    return DiscoveredContact(
+        email=email,
+        name=None,
+        title=None,
+        source="guessed_inbox",
+        verified=False,
+        detail="conventional hiring inbox; domain has MX, mailbox unconfirmed",
+    )
 
 
 def to_dict(c: DiscoveredContact | None) -> dict | None:

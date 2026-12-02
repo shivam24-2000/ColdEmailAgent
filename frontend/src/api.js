@@ -5,6 +5,7 @@ async function req(path, options = {}) {
   const res = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin',
+    cache: 'no-store', // always show live pipeline data
     ...options,
   })
   if (res.status === 401 && !path.startsWith('/api/auth/')) {

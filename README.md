@@ -44,6 +44,7 @@ An autonomous, AI-driven cold outreach and job application lifecycle platform. C
 - **Lead & Contact Discovery**:
   - Multi-tier discovery engine combining **Hunter.io API**, custom **BeautifulSoup** web scraping on company team/about pages, and pattern-based email synthesis (`first.last@domain.com`, `first@domain.com`).
   - Real-time DNS MX record verification and SMTP mailbox checking to eliminate bounces before dispatch.
+  - Fallback to the conventional `careers@<domain>` hiring inbox when nothing is published (domain must have MX records); if it bounces, `hr@<domain>` is queued automatically.
 
 - **AI-Powered Cold Outreach Personalization**:
   - Deep personalization powered by **Anthropic Claude** (default: lightweight `claude-haiku-5-5` at low effort, ~$0.001 per draft).

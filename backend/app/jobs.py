@@ -64,6 +64,32 @@ def _apply_classification(app: Application, label: str, when: datetime | None) -
         app.stage = label
 
 
+def _queue_next_inbox(db, app: Application) -> bool:
+    """After a guessed inbox (careers@) bounces, line up the next one (hr@).
+
+    Adds the next conventional inbox as the company's newest contact and puts
+    the company back at the front of the outreach queue, so the next daily run
+    drafts a fresh email to it — still pending approval, never auto-sent.
+    """
+    contact = app.contact
+    if contact is None or contact.source != "guessed_inbox" or "@" not in contact.email:
+        return False
+    local, domain = contact.email.split("@", 1)
+    order = discovery_chain.GUESSED_INBOXES
+    if local not in order or order.index(local) + 1 >= len(order):
+        return False
+    nxt = discovery_chain.guessed_inbox(domain, order[order.index(local) + 1])
+    if nxt is None:
+        return False
+    db.add(Contact(company_id=app.company_id, name=None, email=nxt.email, title=None,
+                   source=nxt.source, verified=False))
+    company = app.company
+    company.queue_status = "queued"
+    company.priority = 0
+    company.notes = ((company.notes or "") + f" | {contact.email} bounced, trying {nxt.email}").strip()
+    return True
+
+
 def poll_replies() -> dict:
     """Check every tracked thread for new inbound messages and classify them.
 
@@ -146,6 +172,8 @@ def poll_replies() -> dict:
                     )
                 )
                 _apply_classification(app, label, _ms_to_dt(msg.get("internalDate")))
+                if label == "bounce" and _queue_next_inbox(db, app):
+                    summary["requeued_next_inbox"] = summary.get("requeued_next_inbox", 0) + 1
 
                 summary["new_replies"] += 1
                 summary["classifications"][label] = (

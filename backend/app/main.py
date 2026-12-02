@@ -81,6 +81,16 @@ async def _auth(request: Request, call_next):
     return await auth.auth_middleware(request, call_next)
 
 
+@app.middleware("http")
+async def _no_cache(request: Request, call_next):
+    # API data changes constantly (drafts, sends, replies); never let a browser
+    # or CDN serve a stale copy, which made "Refresh" look broken.
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 app.include_router(auth.router)
 app.include_router(gmail_router.router)
 app.include_router(companies_router.router)

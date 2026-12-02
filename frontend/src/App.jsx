@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api } from './api'
+import { api, AUTH_EVENT } from './api'
 import DraftReview from './DraftReview'
 import AddContact from './AddContact'
 import { Icon } from './Icons'
@@ -104,6 +104,26 @@ export default function App() {
     } catch (e) {
       setError(e.message)
     }
+  }
+
+  async function logout() {
+    try {
+      await api.logout()
+    } catch {
+      /* the cookie is cleared server-side; show the login screen regardless */
+    }
+    window.dispatchEvent(new Event(AUTH_EVENT))
+  }
+
+  async function refresh() {
+    // Reload the bulk-send banner too, not just the table.
+    await run('refresh', async () => {
+      try {
+        setBulk(await api.sendAllStatus())
+      } catch {
+        /* status is best-effort */
+      }
+    })
   }
 
   async function run(label, fn) {
@@ -275,7 +295,7 @@ export default function App() {
           </button>
 
           <button
-            onClick={load}
+            onClick={refresh}
             disabled={!!busy}
             className="btn-ghost"
             title="Refresh pipeline status"
@@ -285,7 +305,12 @@ export default function App() {
               size={14}
               className={busy === 'refresh' ? 'spinner' : ''}
             />
-            Refresh
+            {busy === 'refresh' ? 'Refreshing…' : 'Refresh'}
+          </button>
+
+          <button onClick={logout} className="btn-ghost" title="Sign out of the dashboard">
+            <Icon name="logout" size={14} />
+            Logout
           </button>
         </div>
       </header>
