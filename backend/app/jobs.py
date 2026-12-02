@@ -264,7 +264,7 @@ def daily_outreach(
                 app = drafting.ensure_application(
                     db,
                     company.id,
-                    f"Full-time {_fulltime_role(company.target_role)} (fresher / new grad)",
+                    f"Full-time {_fulltime_role(company.target_role)}",
                     contact_id=contact.id,
                     resume_variant=company.resume_variant,
                 )

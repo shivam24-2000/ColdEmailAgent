@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
+from .config import settings
+
 
 class CompanyCreate(BaseModel):
     name: str
@@ -52,8 +54,8 @@ class DiscoverResponse(BaseModel):
 class ApplicationCreate(BaseModel):
     company_id: int
     contact_id: int | None = None  # defaults to the company's latest contact
-    role: str = "6-month Software/ML Engineering Internship (intern-to-FTE)"
-    resume_variant: str | None = None  # ai_engineer | ml_engineer | data_scientist
+    role: str = settings.default_target_role
+    resume_variant: str | None = None  # e.g. backend_engineer | software_engineer
 
 
 class ApplicationOut(BaseModel):
@@ -96,7 +98,7 @@ class DraftEdit(BaseModel):
 
 class BatchGenerate(BaseModel):
     company_ids: list[int]
-    role: str = "6-month Software/ML Engineering Internship (intern-to-FTE)"
+    role: str = settings.default_target_role
     resume_variant: str | None = None  # applied to every app in the batch
 
 

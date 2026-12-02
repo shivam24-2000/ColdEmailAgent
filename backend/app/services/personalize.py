@@ -2,7 +2,7 @@
 
 Produces a distinct subject + body for each application. Personalization draws
 on: the candidate's resume, the specific company (name + scraped site context +
-notes), and the role framing (a full-time, entry-level role as a fresher). The
+notes), and the role framing (full-time roles for an experienced engineer). The
 recipient is deliberately not a personalization input: the email has to land with
 whoever handles hiring, whether that's a named recruiter or a careers@ inbox.
 """

@@ -19,7 +19,7 @@ from . import llm
 LABELS = {"recruiter_reply", "interview_request", "rejection", "other"}
 
 SYSTEM = """You classify a single email reply that someone sent in response to a \
-student's cold internship-outreach email. Choose EXACTLY ONE label:
+software engineer's cold email asking about full-time roles. Choose EXACTLY ONE label:
 
 - "interview_request": the sender wants to move forward — proposes a call/interview, \
 asks for the candidate's availability, shares a scheduling link, or asks them to \
@@ -28,7 +28,7 @@ book a slot.
 an interview — asks for more info, forwards internally, points to a job posting, \
 asks the candidate to apply/send details, or gives an encouraging "we'll keep you \
 in mind".
-- "rejection": an explicit decline — "we're not hiring interns", "not a fit", \
+- "rejection": an explicit decline — "we're not hiring right now", "not a fit", \
 "we've filled the role", "pursuing other candidates", or a clear no.
 - "other": anything that isn't a real personal reply — automated out-of-office/\
 vacation autoreplies, delivery-failure/bounce notices, unrelated mail, newsletters, \
@@ -37,10 +37,10 @@ spam, or read receipts.
 CRITICAL — do not infer a rejection that wasn't stated. A sender who replies \
 with a CONDITION or REQUIREMENT rather than a refusal is engaging, so that is \
 "recruiter_reply", NOT "rejection". Examples that are recruiter_reply:
-- "Our internships are in person." (a constraint the candidate may well meet)
-- "We only take interns for 6-month durations."
-- "Hiring runs through campus placements / our careers portal."
-- "We consider interns who can start in January."
+- "This role is in-office in Bengaluru." (a constraint the candidate may well meet)
+- "We're looking for 4+ years of experience."
+- "Hiring runs through our careers portal — please apply there."
+- "We have openings next quarter; can you start in March?"
 - "Send your CV to X" / "speak to Y instead".
 Classify "rejection" ONLY when the sender actually declines. If you are weighing \
 rejection against recruiter_reply and the message contains no explicit "no", \

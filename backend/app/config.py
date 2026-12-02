@@ -48,6 +48,9 @@ class Settings(BaseSettings):
 
     # Daily outreach routine: works through the company queue on weekdays,
     # staging drafts for approval. It NEVER sends — approval is still required.
+    # The role every draft asks about unless a company names a specific one.
+    # The candidate is an experienced engineer seeking full-time roles only.
+    default_target_role: str = "Full-time Backend Software Engineer"
     outreach_enabled: bool = False
     outreach_per_day: int = 2
     outreach_hour: int = 3  # UTC (03:00 UTC = 08:30 IST)

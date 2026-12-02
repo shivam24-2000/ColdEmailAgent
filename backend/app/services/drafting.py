@@ -10,6 +10,7 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import Application, Company, Contact, EmailDraft
 from . import personalize
 from .resume import resume_ref
@@ -80,7 +81,7 @@ def generate_draft_for_application(
         company_name=company.name,
         company_domain=company.domain,
         company_notes=company.notes,
-        role=app.role or "Full-time AI/ML Engineer or Data Scientist (fresher / new grad)",
+        role=app.role or settings.default_target_role,
         resume_variant=app.resume_variant,
     )
 

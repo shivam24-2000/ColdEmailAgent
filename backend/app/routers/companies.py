@@ -9,7 +9,9 @@ from ..db import get_db
 from ..services.discovery import chain
 from ..services.queueing import normalize_domain
 
-DEFAULT_ROLE = "Full-time AI/ML Engineer or Data Scientist (fresher / new grad)"
+from ..config import settings  # noqa: E402
+
+DEFAULT_ROLE = settings.default_target_role
 
 router = APIRouter(prefix="/api/companies", tags=["companies"])
 
