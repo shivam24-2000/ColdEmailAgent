@@ -72,16 +72,28 @@ def dashboard(db: Session = Depends(get_db)):
         select(models.Contact.company_id, models.Contact.email).order_by(models.Contact.id.desc())
     ).all():
         latest_contact.setdefault(company_id, email)
-    have_app = select(models.Application.company_id).distinct()
+    # Companies with no open application: never contacted, or back in the
+    # queue after a closed one (rejected / bounced), like a re-queued company.
+    open_app = select(models.Application.company_id).where(
+        models.Application.stage.not_in(queueing.CLOSED_STAGES)
+    )
+    any_app = select(models.Application.company_id)
     ready = [
         {
             "company_id": c.id,
             "company": c.name,
             "domain": c.domain,
             "contact_email": latest_contact.get(c.id),
+            "requeued": c.id in closed_ids,
         }
+        for closed_ids in [set(db.scalars(any_app).all())]
         for c in db.scalars(
-            select(models.Company).where(models.Company.id.not_in(have_app))
+            select(models.Company)
+            .where(
+                models.Company.id.not_in(open_app),
+                (models.Company.id.not_in(any_app)) | (models.Company.queue_status == "queued"),
+            )
+            .order_by(models.Company.priority, models.Company.id)
         ).all()
     ]
 

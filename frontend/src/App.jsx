@@ -15,6 +15,22 @@ const STAGE_CONFIG = {
   bounced: { label: 'Email Bounced', bg: '#fff1f2', fg: '#be123c', border: '#fecdd3', icon: 'alert' },
 }
 
+// Search boxes filter only after typing pauses this long, so long lists
+// aren't re-filtered and re-rendered on every keystroke.
+const SEARCH_DEBOUNCE_MS = 250
+
+function useDebounced(value, delay = SEARCH_DEBOUNCE_MS) {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(t)
+  }, [value, delay])
+  return debounced
+}
+
+// Outreach-queue cards shown before "Show all".
+const QUEUE_PREVIEW = 12
+
 // Finished applications: shown only in the Archived tab.
 const ARCHIVED_STAGES = new Set(['rejection', 'bounced', 'ghosted_dead', 'duplicate_suppressed'])
 
@@ -51,13 +67,21 @@ export default function App() {
   const [busy, setBusy] = useState(null)
   const [reviewId, setReviewId] = useState(null)
   const [bulk, setBulk] = useState(null)
+  const [queue, setQueue] = useState(null) // next outreach run preview
+  const [bulkDismissed, setBulkDismissed] = useState(false)
+  const [queueSearch, setQueueSearch] = useState('')
+  const [queueExpanded, setQueueExpanded] = useState(false)
   const [sendAt, setSendAt] = useState('')
   const [filterTab, setFilterTab] = useState('all') // 'all' | 'pending' | 'sent' | 'replied' | 'inactive'
   const [searchQuery, setSearchQuery] = useState('')
+  const debouncedSearch = useDebounced(searchQuery)
+  const debouncedQueueSearch = useDebounced(queueSearch)
 
   const load = useCallback(async () => {
     try {
-      setData(await api.dashboard())
+      const [dash, q] = await Promise.all([api.dashboard(), api.queue().catch(() => null)])
+      setData(dash)
+      setQueue(q)
       setError(null)
     } catch (e) {
       setError(e.message)
@@ -103,6 +127,7 @@ export default function App() {
     setError(null)
     try {
       setBulk(await api.sendAll(when ? when.toISOString() : null))
+      setBulkDismissed(false)
       setSendAt('')
     } catch (e) {
       setError(e.message)
@@ -147,7 +172,7 @@ export default function App() {
     if (!data?.rows) return []
     return data.rows.filter((r) => {
       // Search match
-      const q = searchQuery.toLowerCase().trim()
+      const q = debouncedSearch.toLowerCase().trim()
       const matchesSearch =
         !q ||
         r.company?.toLowerCase().includes(q) ||
@@ -165,7 +190,7 @@ export default function App() {
       if (filterTab === 'inactive') return ARCHIVED_STAGES.has(r.stage)
       return !ARCHIVED_STAGES.has(r.stage) // 'all' = active applications
     })
-  }, [data?.rows, filterTab, searchQuery])
+  }, [data?.rows, filterTab, debouncedSearch])
 
   // Funnel Analytics Metrics
   const stats = useMemo(() => {
@@ -185,6 +210,19 @@ export default function App() {
     return { total, pending, inFlight, positiveReplies, interviews, sendsToday, dailyCap, responseRate, archived }
   }, [data])
 
+  // Hooks must run before the early return below.
+  const allQueue = data?.companies_without_application || []
+  const queueTerm = debouncedQueueSearch.trim().toLowerCase()
+  const filteredQueue = useMemo(
+    () =>
+      queueTerm
+        ? allQueue.filter((c) => `${c.company} ${c.domain || ''}`.toLowerCase().includes(queueTerm))
+        : allQueue,
+    [allQueue, queueTerm]
+  )
+  const visibleQueue =
+    queueExpanded || queueTerm ? filteredQueue : filteredQueue.slice(0, QUEUE_PREVIEW)
+
   if (reviewId) {
     return (
       <DraftReview
@@ -196,6 +234,7 @@ export default function App() {
       />
     )
   }
+
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto', padding: '24px 20px 60px' }}>
@@ -266,7 +305,7 @@ export default function App() {
         </div>
 
         {/* Global Action Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             onClick={() => run('poll', api.pollReplies)}
             disabled={!!busy}
@@ -628,7 +667,7 @@ export default function App() {
       )}
 
       {/* Active Bulk Send Monitor Banner */}
-      {bulk && bulk.total > 0 && (
+      {bulk && bulk.total > 0 && (bulk.running || !bulkDismissed) && (
         <div
           style={{
             background: bulk.running ? '#eff6ff' : '#f0fdf4',
@@ -649,6 +688,17 @@ export default function App() {
               gap: 12,
             }}
           >
+            {!bulk.running && (
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => setBulkDismissed(true)}
+                title="Dismiss"
+                aria-label="Dismiss"
+                style={{ order: 2, marginLeft: 'auto' }}
+              >
+                ✕
+              </button>
+            )}
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               {bulk.running ? (
                 <Icon name="refresh" size={18} className="spinner" color="var(--primary)" />
@@ -847,8 +897,8 @@ export default function App() {
                       <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>
                         <Icon name="inbox" size={32} color="#cbd5e1" />
                         <div style={{ marginTop: 8, fontWeight: 500 }}>
-                          {searchQuery
-                            ? `No applications matched "${searchQuery}"`
+                          {debouncedSearch
+                            ? `No applications matched "${debouncedSearch}"`
                             : 'No applications in this category yet'}
                         </div>
                         <div style={{ fontSize: 12, marginTop: 4 }}>
@@ -903,8 +953,13 @@ export default function App() {
 
                       {/* Contact */}
                       <td style={{ padding: '14px 16px' }}>
-                        <div style={{ fontWeight: 500 }}>{r.contact_name || '—'}</div>
-                        <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                        {r.contact_name && <div style={{ fontWeight: 500 }}>{r.contact_name}</div>}
+                        <div
+                          style={{
+                            color: r.contact_name ? 'var(--text-muted)' : 'var(--text-secondary)',
+                            fontSize: r.contact_name ? 12 : 13,
+                          }}
+                        >
                           {r.contact_email ? (
                             <a
                               href={`mailto:${r.contact_email}`}
@@ -952,7 +1007,10 @@ export default function App() {
                       </td>
 
                       {/* Silence Indicator */}
-                      <td style={{ padding: '14px 16px', fontSize: 13 }}>
+                      <td
+                        style={{ padding: '14px 16px', fontSize: 13 }}
+                        title="Business days without a reply. A follow-up is drafted after 5."
+                      >
                         {r.business_days_silent == null ? (
                           <span style={{ color: 'var(--text-muted)' }}>—</span>
                         ) : (
@@ -965,7 +1023,9 @@ export default function App() {
                               fontWeight: r.business_days_silent >= 5 ? 600 : 400,
                             }}
                           >
-                            {r.business_days_silent} bd silent
+                            {r.business_days_silent === 0
+                              ? 'Just sent'
+                              : `${r.business_days_silent} business day${r.business_days_silent === 1 ? '' : 's'}`}
                           </span>
                         )}
                       </td>
@@ -973,7 +1033,9 @@ export default function App() {
                       {/* Pending Draft Action */}
                       <td style={{ padding: '14px 16px' }}>
                         {r.pending_drafts.length === 0 ? (
-                          <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>Up to date</span>
+                          <span style={{ color: 'var(--text-muted)', fontSize: 13 }} title="Nothing to review">
+                            —
+                          </span>
                         ) : (
                           r.pending_drafts.map((d) => (
                             <button
@@ -997,6 +1059,9 @@ export default function App() {
         )}
       </section>
 
+      {/* Next scheduled outreach run */}
+      {queue && <NextRun queue={queue} />}
+
       {/* Target Companies Discovery Queue */}
       {data?.companies_without_application?.length > 0 && (
         <section
@@ -1016,15 +1081,31 @@ export default function App() {
               marginBottom: 16,
               paddingBottom: 12,
               borderBottom: '1px solid var(--border)',
+              flexWrap: 'wrap',
+              gap: 12,
             }}
           >
             <div>
               <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
-                Target Discovery Queue ({data.companies_without_application.length})
+                Outreach Queue ({data.companies_without_application.length})
               </h2>
               <span style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
-                Companies identified for outreach. Generate an AI draft or discover lead contacts.
+                Every company waiting for outreach, in drafting order. Use Draft to skip the wait.
               </span>
+            </div>
+            <div style={{ position: 'relative', minWidth: 220, flex: '0 1 260px' }}>
+              <Icon
+                name="search"
+                size={14}
+                color="var(--text-muted)"
+                style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)' }}
+              />
+              <input
+                value={queueSearch}
+                onChange={(e) => setQueueSearch(e.target.value)}
+                placeholder="Search the queue…"
+                style={{ width: '100%', paddingLeft: 30 }}
+              />
             </div>
           </div>
 
@@ -1035,7 +1116,7 @@ export default function App() {
               gap: 12,
             }}
           >
-            {data.companies_without_application.map((c) => (
+            {visibleQueue.map((c) => (
               <div
                 key={c.company_id}
                 style={{
@@ -1049,14 +1130,24 @@ export default function App() {
                 }}
               >
                 <div>
-                  <div style={{ fontWeight: 600, fontSize: 14 }}>{c.company}</div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>
+                    {c.company}
+                    {c.requeued && (
+                      <span
+                        title="Contacted before (rejected or bounced) and queued again"
+                        style={{ color: 'var(--primary)', fontSize: 11.5, fontWeight: 600, marginLeft: 6 }}
+                      >
+                        ↻ Re-queued
+                      </span>
+                    )}
+                  </div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                     {c.contact_email ? (
                       <span style={{ color: 'var(--success)', fontWeight: 500 }}>
                         ✓ {c.contact_email}
                       </span>
                     ) : (
-                      'No verified email'
+                      'Contact found at run time'
                     )}
                   </div>
                 </div>
@@ -1101,8 +1192,134 @@ export default function App() {
               </div>
             ))}
           </div>
+          {filteredQueue.length > QUEUE_PREVIEW && !queueTerm && (
+            <div style={{ textAlign: 'center', marginTop: 14 }}>
+              <button className="btn-ghost btn-sm" onClick={() => setQueueExpanded((v) => !v)}>
+                {queueExpanded ? 'Show less' : `Show all ${filteredQueue.length} companies`}
+              </button>
+            </div>
+          )}
+          {filteredQueue.length === 0 && (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>No companies match “{debouncedQueueSearch}”.</div>
+          )}
         </section>
       )}
     </div>
+  )
+}
+
+function NextRun({ queue }) {
+  const batch = (queue.next_up || []).slice(0, queue.per_day || 0)
+  const when = queue.next_run
+    ? new Date(queue.next_run).toLocaleString(undefined, {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : null
+  const remaining = queue.counts?.queued ?? 0
+
+  return (
+    <section
+      style={{
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--radius-lg)',
+        padding: 20,
+        boxShadow: 'var(--shadow-sm)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+          marginBottom: 16,
+          paddingBottom: 12,
+          borderBottom: '1px solid var(--border)',
+        }}
+      >
+        <div>
+          <h2 style={{ fontSize: 16, fontWeight: 700, margin: 0 }}>
+            Next Outreach Run ({batch.length})
+          </h2>
+          <span style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+            {queue.outreach_enabled
+              ? `Drafts these companies${when ? ` on ${when}` : ''} for your review — nothing is sent without approval.`
+              : 'Daily outreach is paused. These companies are next once it is turned back on.'}
+          </span>
+        </div>
+        <span style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+          {remaining} in queue · {queue.per_day}/weekday
+        </span>
+      </div>
+
+      {batch.length === 0 ? (
+        <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+          The queue is empty — add companies to keep outreach going.
+        </div>
+      ) : (
+        <ol
+          style={{
+            margin: 0,
+            paddingLeft: 0,
+            listStyle: 'none',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+            gap: 10,
+          }}
+        >
+          {batch.map((c, i) => (
+            <li
+              key={c.domain || c.company}
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-md)',
+                padding: 12,
+                background: '#fafbfc',
+                display: 'flex',
+                gap: 10,
+                alignItems: 'flex-start',
+              }}
+            >
+              <span
+                style={{
+                  minWidth: 22,
+                  height: 22,
+                  borderRadius: 999,
+                  background: 'var(--primary-subtle)',
+                  color: 'var(--primary)',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'grid',
+                  placeItems: 'center',
+                }}
+              >
+                {i + 1}
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14 }}>{c.company}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {c.domain} · {c.target_role || 'Backend role'}
+                </div>
+                <div style={{ fontSize: 12, marginTop: 2, overflowWrap: 'anywhere' }}>
+                  {c.contact_email ? (
+                    <span style={{ color: 'var(--success)', fontWeight: 500 }}>
+                      ✓ {c.contact_email}
+                    </span>
+                  ) : (
+                    <span style={{ color: 'var(--text-muted)' }}>Contact found at run time</span>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   )
 }

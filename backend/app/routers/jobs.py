@@ -77,9 +77,29 @@ def bulk_add_targets(payload: schemas.BulkTargets, db: Session = Depends(get_db)
 
 @router.get("/queue")
 def queue_status(db: Session = Depends(get_db)):
+    from .. import scheduler
+    from ..config import settings
+
     upcoming = queueing.next_batch(db, 25)
+    # Newest contact per upcoming company, in one query.
+    contact_for: dict[int, str] = {}
+    if upcoming:
+        for company_id, email in db.execute(
+            select(models.Contact.company_id, models.Contact.email)
+            .where(models.Contact.company_id.in_([c.id for c in upcoming]))
+            .order_by(models.Contact.id.desc())
+        ).all():
+            contact_for.setdefault(company_id, email)
+    nxt = next(
+        (j for j in scheduler.schedule_status() if j["id"] == "daily_outreach"), None
+    )
     return {
         "counts": queueing.queue_counts(db),
+        # What the next scheduled outreach run will draft: the first
+        # ``per_day`` entries of next_up.
+        "outreach_enabled": settings.outreach_enabled,
+        "per_day": settings.outreach_per_day,
+        "next_run": nxt["next_run"] if nxt else None,
         "next_up": [
             {
                 "company": c.name,
@@ -87,6 +107,7 @@ def queue_status(db: Session = Depends(get_db)):
                 "target_role": c.target_role,
                 "resume_variant": c.resume_variant,
                 "priority": c.priority,
+                "contact_email": contact_for.get(c.id),
             }
             for c in upcoming
         ],

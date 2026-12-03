@@ -48,6 +48,7 @@ export const api = {
   quickSend: (body) =>
     req('/api/companies/quick-send', { method: 'POST', body: JSON.stringify(body) }),
   jobsStatus: () => req('/api/jobs/status'),
+  queue: () => req('/api/queue'),
   pollReplies: () => req('/api/jobs/poll-replies', { method: 'POST' }),
   checkGhosting: () => req('/api/jobs/check-ghosting', { method: 'POST' }),
   sendAll: (at) =>
