@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, AUTH_EVENT } from './api'
+import IdleTimer from './IdleTimer'
 
 // Shows a password screen until the API accepts our session cookie.
 export default function AuthGate({ children }) {
@@ -7,18 +8,39 @@ export default function AuthGate({ children }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [idleTimeout, setIdleTimeout] = useState(600) // seconds; server sends the real value
+  const [notice, setNotice] = useState('')
+
+  const onIdleTimeout = useCallback(async () => {
+    try {
+      await api.logout()
+    } catch {
+      /* the server session expires on its own anyway */
+    }
+    setNotice(`You were signed out after ${Math.round(idleTimeout / 60)} minutes of inactivity.`)
+    setStatus('out')
+  }, [idleTimeout])
 
   useEffect(() => {
     api
       .me()
-      .then((r) => setStatus(r.authenticated ? 'in' : 'out'))
+      .then((r) => {
+        if (r.idle_timeout_seconds) setIdleTimeout(r.idle_timeout_seconds)
+        setStatus(r.authenticated ? 'in' : 'out')
+      })
       .catch(() => setStatus('out'))
     const onExpired = () => setStatus('out')
     window.addEventListener(AUTH_EVENT, onExpired)
     return () => window.removeEventListener(AUTH_EVENT, onExpired)
   }, [])
 
-  if (status === 'in') return children
+  if (status === 'in')
+    return (
+      <>
+        {children}
+        <IdleTimer timeoutSeconds={idleTimeout} onTimeout={onIdleTimeout} />
+      </>
+    )
   if (status === 'checking') return null
 
   const submit = async (e) => {
@@ -26,8 +48,10 @@ export default function AuthGate({ children }) {
     setBusy(true)
     setError('')
     try {
-      await api.login(password)
+      const r = await api.login(password)
+      if (r?.idle_timeout_seconds) setIdleTimeout(r.idle_timeout_seconds)
       setPassword('')
+      setNotice('')
       setStatus('in')
     } catch (err) {
       setError(err.message)
@@ -59,7 +83,23 @@ export default function AuthGate({ children }) {
           gap: 12,
         }}
       >
+        <img src="/logo.svg" alt="" width={44} height={44} style={{ display: 'block', borderRadius: 10 }} />
         <h1 style={{ margin: 0, fontSize: 20, color: 'var(--text-main)' }}>ColdEmailAgent</h1>
+        {notice && (
+          <div
+            role="status"
+            style={{
+              background: 'var(--warning-subtle)',
+              border: '1px solid var(--warning-border)',
+              color: 'var(--warning)',
+              borderRadius: 8,
+              padding: '8px 10px',
+              fontSize: 13,
+            }}
+          >
+            {notice}
+          </div>
+        )}
         <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 14 }}>
           Enter the dashboard password to continue.
         </p>

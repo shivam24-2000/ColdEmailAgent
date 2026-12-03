@@ -211,7 +211,7 @@ export default function App() {
   }, [data])
 
   // Hooks must run before the early return below.
-  const allQueue = data?.companies_without_application || []
+  const allQueue = useMemo(() => data?.companies_without_application || [], [data])
   const queueTerm = debouncedQueueSearch.trim().toLowerCase()
   const filteredQueue = useMemo(
     () =>
@@ -252,21 +252,13 @@ export default function App() {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 'var(--radius-md)',
-              background: 'linear-gradient(135deg, #2563eb, #7c3aed)',
-              color: '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 2px 4px rgba(37,99,235,0.2)',
-            }}
-          >
-            <Icon name="send" size={20} />
-          </div>
+          <img
+            src="/logo.svg"
+            alt="ColdEmailAgent"
+            width={38}
+            height={38}
+            style={{ display: 'block', borderRadius: 'var(--radius-md)', boxShadow: '0 2px 4px rgba(37,99,235,0.2)' }}
+          />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>

@@ -220,6 +220,7 @@ cd ColdEmailAgent
    | `HUNTER_ENABLED` / `HUNTER_API_KEY` | Optional Hunter.io contact search |
    | `DASHBOARD_PASSWORD` | Dashboard login password (required on Vercel; optional locally) |
    | `SESSION_SECRET` | Signs login cookies; change it to sign out every session |
+   | `SESSION_IDLE_MINUTES` | Sign out after this many idle minutes (default `10`; a warning shows one minute before) |
    | `CRON_SECRET` | Bearer token required by `/api/cron/tick` |
    | `GMAIL_TOKEN_JSON` | Contents of `token.json` (Vercel only, where no browser/disk is available) |
 
@@ -364,7 +365,7 @@ The original setup runs on an Ubuntu VPS (e.g. AWS Lightsail) with **systemd** a
 ## Security & Privacy Notice
 
 - Never commit your `.env`, `credentials.json`, or `token.json` files. These are excluded in `.gitignore`, and `.vercelignore` keeps them out of Vercel uploads (secrets go in Vercel environment variables).
-- The dashboard API requires a login (`DASHBOARD_PASSWORD`, HttpOnly signed cookie); on Vercel it refuses all requests if no password is configured. The cron endpoint requires `CRON_SECRET`.
+- The dashboard API requires a login (`DASHBOARD_PASSWORD`, HttpOnly signed cookie); on Vercel it refuses all requests if no password is configured. Sessions expire after `SESSION_IDLE_MINUTES` of inactivity (default 10), with an on-screen warning a minute before. The cron endpoint requires `CRON_SECRET`.
 - ColdEmailAgent communicates with your Gmail account using official Google OAuth 2.0 with minimal required scopes (`gmail.modify`).
 - Outbound emails are sent through an approval queue; automated staging never sends emails without your explicit authorization on the review dashboard.
 

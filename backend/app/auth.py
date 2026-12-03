@@ -21,7 +21,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 COOKIE = "applier_session"
-SESSION_DAYS = 30
+# Sliding idle timeout: a session expires this long after its last use, and
+# every authenticated request extends it. The dashboard also signs out on its
+# own after the same idle period (with a one-minute warning).
+SESSION_IDLE_SECONDS = max(60, int(float(os.getenv("SESSION_IDLE_MINUTES", "10")) * 60))
 
 # Reachable without a session.
 PUBLIC_PATHS = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
@@ -46,7 +49,7 @@ def _sign(payload: str) -> str:
 
 
 def _make_token() -> str:
-    exp = str(int(time.time()) + SESSION_DAYS * 86400)
+    exp = str(int(time.time()) + SESSION_IDLE_SECONDS)
     return f"{exp}.{_sign(exp)}"
 
 
@@ -95,7 +98,27 @@ async def auth_middleware(request: Request, call_next):
             else "DASHBOARD_PASSWORD is not set on this deployment; API is locked."
         )
         return JSONResponse({"detail": detail}, status_code=401)
-    return await call_next(request)
+    response = await call_next(request)
+    _refresh_session(request, response)
+    return response
+
+
+def _set_session_cookie(request: Request, response: Response) -> None:
+    response.set_cookie(
+        COOKIE,
+        _make_token(),
+        max_age=SESSION_IDLE_SECONDS,
+        httponly=True,
+        secure=request.url.scheme == "https" or bool(os.getenv("VERCEL")),
+        samesite="lax",
+        path="/",
+    )
+
+
+def _refresh_session(request: Request, response: Response) -> None:
+    """Slide the idle timeout forward on any authenticated request."""
+    if auth_required() and _valid_token(request.cookies.get(COOKIE)):
+        _set_session_cookie(request, response)
 
 
 class LoginIn(BaseModel):
@@ -103,10 +126,13 @@ class LoginIn(BaseModel):
 
 
 @router.get("/me")
-def me(request: Request):
+def me(request: Request, response: Response):
+    """Session check; also the dashboard's keep-alive while you're active."""
+    _refresh_session(request, response)
     return {
         "authenticated": is_authenticated(request),
         "auth_required": auth_required() or bool(os.getenv("VERCEL")),
+        "idle_timeout_seconds": SESSION_IDLE_SECONDS,
     }
 
 
@@ -118,16 +144,8 @@ def login(payload: LoginIn, request: Request, response: Response):
     if not hmac.compare_digest(payload.password.encode(), pw.encode()):
         time.sleep(1)  # slow down guessing
         raise HTTPException(status_code=401, detail="Wrong password")
-    response.set_cookie(
-        COOKIE,
-        _make_token(),
-        max_age=SESSION_DAYS * 86400,
-        httponly=True,
-        secure=request.url.scheme == "https" or bool(os.getenv("VERCEL")),
-        samesite="lax",
-        path="/",
-    )
-    return {"authenticated": True}
+    _set_session_cookie(request, response)
+    return {"authenticated": True, "idle_timeout_seconds": SESSION_IDLE_SECONDS}
 
 
 @router.post("/logout")
