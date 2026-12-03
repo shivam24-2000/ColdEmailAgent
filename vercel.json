@@ -4,6 +4,9 @@
   "installCommand": "npm --prefix frontend ci",
   "buildCommand": "npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
+  "regions": [
+    "syd1"
+  ],
   "functions": {
     "api/index.py": {
       "maxDuration": 300,
@@ -11,10 +14,19 @@
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    }
   ],
   "crons": [
-    { "path": "/api/cron/tick", "schedule": "5 3 * * 1-5" },
-    { "path": "/api/cron/tick", "schedule": "5 8 * * *" }
+    {
+      "path": "/api/cron/tick",
+      "schedule": "5 3 * * 1-5"
+    },
+    {
+      "path": "/api/cron/tick",
+      "schedule": "5 8 * * *"
+    }
   ]
 }

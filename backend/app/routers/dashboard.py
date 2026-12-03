@@ -1,8 +1,10 @@
 """One aggregated endpoint powering the dashboard table."""
 
+from collections import defaultdict
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from .. import models
 from ..config import settings
@@ -15,25 +17,32 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 @router.get("")
 def dashboard(db: Session = Depends(get_db)):
+    # Batched: a handful of queries total, not a few per company. With the
+    # database a network hop away, per-row queries made this take minutes.
     apps = db.scalars(
-        select(models.Application).order_by(models.Application.id.desc())
+        select(models.Application)
+        .options(selectinload(models.Application.company), selectinload(models.Application.contact))
+        .order_by(models.Application.id.desc())
     ).all()
+
+    pending_by_app: dict[int, list[dict]] = defaultdict(list)
+    for d in db.scalars(
+        select(models.EmailDraft)
+        .where(models.EmailDraft.status == "pending")
+        .order_by(models.EmailDraft.id)
+    ).all():
+        pending_by_app[d.application_id].append({"id": d.id, "type": d.type, "subject": d.subject})
+
+    last_reply: dict[int, str] = {}
+    for app_id, label in db.execute(
+        select(models.ReplyEvent.application_id, models.ReplyEvent.classification)
+        .order_by(models.ReplyEvent.id.desc())
+    ).all():
+        last_reply.setdefault(app_id, label)
 
     rows = []
     for a in apps:
-        company = db.get(models.Company, a.company_id)
-        contact = a.contact
-        pending = db.scalars(
-            select(models.EmailDraft).where(
-                models.EmailDraft.application_id == a.id,
-                models.EmailDraft.status == "pending",
-            )
-        ).all()
-        last_reply = db.scalar(
-            select(models.ReplyEvent)
-            .where(models.ReplyEvent.application_id == a.id)
-            .order_by(models.ReplyEvent.id.desc())
-        )
+        company, contact = a.company, a.contact
         rows.append(
             {
                 "application_id": a.id,
@@ -49,33 +58,29 @@ def dashboard(db: Session = Depends(get_db)):
                 "business_days_silent": (
                     nudge.business_days_silent(a) if a.stage == "sent" else None
                 ),
-                "last_reply_class": last_reply.classification if last_reply else None,
-                "pending_drafts": [
-                    {"id": d.id, "type": d.type, "subject": d.subject} for d in pending
-                ],
+                "last_reply_class": last_reply.get(a.id),
+                "pending_drafts": pending_by_app.get(a.id, []),
             }
         )
 
-    # Companies with a contact but no application yet — actionable from the UI.
-    ready = []
-    for c in db.scalars(select(models.Company)).all():
-        has_app = db.scalar(
-            select(models.Application.id).where(models.Application.company_id == c.id)
-        )
-        contact = db.scalar(
-            select(models.Contact)
-            .where(models.Contact.company_id == c.id)
-            .order_by(models.Contact.id.desc())
-        )
-        if not has_app:
-            ready.append(
-                {
-                    "company_id": c.id,
-                    "company": c.name,
-                    "domain": c.domain,
-                    "contact_email": contact.email if contact else None,
-                }
-            )
+    # Companies with no application yet — actionable from the UI.
+    latest_contact: dict[int, str] = {}
+    for company_id, email in db.execute(
+        select(models.Contact.company_id, models.Contact.email).order_by(models.Contact.id.desc())
+    ).all():
+        latest_contact.setdefault(company_id, email)
+    have_app = select(models.Application.company_id).distinct()
+    ready = [
+        {
+            "company_id": c.id,
+            "company": c.name,
+            "domain": c.domain,
+            "contact_email": latest_contact.get(c.id),
+        }
+        for c in db.scalars(
+            select(models.Company).where(models.Company.id.not_in(have_app))
+        ).all()
+    ]
 
     return {
         "rows": rows,
