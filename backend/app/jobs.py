@@ -90,6 +90,26 @@ def _queue_next_inbox(db, app: Application) -> bool:
     return True
 
 
+REQUEUE_PRIORITY = 1000  # after everything else in the queue
+_REQUEUED_NOTE = "re-queued after rejection"
+
+
+def _requeue_after_rejection(db, app: Application) -> bool:
+    """Give a company that said "not right now" one more try, at the very end.
+
+    The rejected application stays as it is (it shows under Archived); the
+    company goes back in the queue behind everything else, so the retry lands
+    weeks later. Only once per company: a second rejection is final.
+    """
+    company = app.company
+    if company is None or _REQUEUED_NOTE in (company.notes or ""):
+        return False
+    company.queue_status = "queued"
+    company.priority = REQUEUE_PRIORITY
+    company.notes = ((company.notes or "") + f" | {_REQUEUED_NOTE}").strip(" |")
+    return True
+
+
 def poll_replies() -> dict:
     """Check every tracked thread for new inbound messages and classify them.
 
@@ -174,6 +194,10 @@ def poll_replies() -> dict:
                 _apply_classification(app, label, _ms_to_dt(msg.get("internalDate")))
                 if label == "bounce" and _queue_next_inbox(db, app):
                     summary["requeued_next_inbox"] = summary.get("requeued_next_inbox", 0) + 1
+                if label == "rejection" and _requeue_after_rejection(db, app):
+                    summary["requeued_after_rejection"] = (
+                        summary.get("requeued_after_rejection", 0) + 1
+                    )
 
                 summary["new_replies"] += 1
                 summary["classifications"][label] = (

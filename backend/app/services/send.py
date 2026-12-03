@@ -66,6 +66,10 @@ def send_approved_draft(db: Session, draft_id: int) -> dict:
                     EmailDraft.type == "outreach",
                     EmailDraft.status == "sent",
                     EmailDraft.id != draft.id,
+                    # A company that said "not right now" is re-queued once
+                    # (jobs._requeue_after_rejection); that retry may reuse
+                    # the same address.
+                    Application.stage != "rejection",
                 )
             )
             if already:

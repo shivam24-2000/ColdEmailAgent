@@ -15,6 +15,9 @@ const STAGE_CONFIG = {
   bounced: { label: 'Email Bounced', bg: '#fff1f2', fg: '#be123c', border: '#fecdd3', icon: 'alert' },
 }
 
+// Finished applications: shown only in the Archived tab.
+const ARCHIVED_STAGES = new Set(['rejection', 'bounced', 'ghosted_dead', 'duplicate_suppressed'])
+
 function StageBadge({ value }) {
   const conf = STAGE_CONFIG[value] || { label: value.replace(/_/g, ' '), bg: '#f1f5f9', fg: '#475569', border: '#e2e8f0', icon: 'activity' }
   return (
@@ -159,11 +162,8 @@ export default function App() {
       if (filterTab === 'sent') return r.stage === 'sent'
       if (filterTab === 'replied')
         return r.stage === 'recruiter_reply' || r.stage === 'interview_request'
-      if (filterTab === 'inactive')
-        return (
-          r.stage === 'ghosted_dead' || r.stage === 'rejection' || r.stage === 'bounced'
-        )
-      return true
+      if (filterTab === 'inactive') return ARCHIVED_STAGES.has(r.stage)
+      return !ARCHIVED_STAGES.has(r.stage) // 'all' = active applications
     })
   }, [data?.rows, filterTab, searchQuery])
 
@@ -181,7 +181,8 @@ export default function App() {
     const dailyCap = data.daily_cap || 100
     const responseRate = total > 0 ? Math.round((positiveReplies / total) * 100) : 0
 
-    return { total, pending, inFlight, positiveReplies, interviews, sendsToday, dailyCap, responseRate }
+    const archived = data.rows.filter((r) => ARCHIVED_STAGES.has(r.stage)).length
+    return { total, pending, inFlight, positiveReplies, interviews, sendsToday, dailyCap, responseRate, archived }
   }, [data])
 
   if (reviewId) {
@@ -748,11 +749,11 @@ export default function App() {
           {/* Filter Tabs */}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {[
-              { id: 'all', label: 'All Applications' },
+              { id: 'all', label: 'Active Applications' },
               { id: 'pending', label: 'Needs Review', count: stats?.pending },
               { id: 'sent', label: 'In Flight', count: stats?.inFlight },
               { id: 'replied', label: 'Replies & Interviews', count: stats?.positiveReplies },
-              { id: 'inactive', label: 'Archived / Dead' },
+              { id: 'inactive', label: 'Archived', count: stats?.archived },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -920,6 +921,14 @@ export default function App() {
                       {/* Stage */}
                       <td style={{ padding: '14px 16px' }}>
                         <StageBadge value={r.stage} />
+                        {r.requeued && (
+                          <div
+                            title="This company is back in the outreach queue and will be contacted again"
+                            style={{ color: 'var(--primary)', fontSize: 11.5, marginTop: 4, fontWeight: 600 }}
+                          >
+                            ↻ Re-queued
+                          </div>
+                        )}
                         {r.last_reply_class && (
                           <div
                             style={{

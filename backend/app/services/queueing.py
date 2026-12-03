@@ -84,6 +84,10 @@ def add_targets(db: Session, targets: list[dict]) -> dict:
             "added_names": added, "skipped_names": skipped}
 
 
+# Applications in these stages are finished; they live in the Archived view.
+CLOSED_STAGES = ("rejection", "bounced", "ghosted_dead", "duplicate_suppressed")
+
+
 def next_batch(
     db: Session, limit: int, min_priority: int | None = None, max_priority: int | None = None
 ) -> list[Company]:
@@ -92,8 +96,13 @@ def next_batch(
     An application still at stage 'draft' means drafting failed (e.g. the LLM was
     out of credit), so that company is retried rather than stranded.
     """
+    # Closed applications (rejected, bounced, ghosted) don't block a company
+    # that has been queued again — that's how the hr@ retry after a bounce and
+    # the re-queue after a rejection get drafted. queue_status is the gate.
     have_app = (
-        select(Application.company_id).where(Application.stage != "draft").distinct()
+        select(Application.company_id)
+        .where(Application.stage.not_in(("draft", *CLOSED_STAGES)))
+        .distinct()
     )
     return list(
         db.scalars(

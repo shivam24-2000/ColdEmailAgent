@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from .. import models
 from ..config import settings
 from ..db import get_db
-from ..services import nudge, rate_limit
+from ..services import nudge, queueing, rate_limit
 from ..services.discovery import quota
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -59,6 +59,9 @@ def dashboard(db: Session = Depends(get_db)):
                     nudge.business_days_silent(a) if a.stage == "sent" else None
                 ),
                 "last_reply_class": last_reply.get(a.id),
+                # Archived rows whose company is back in the outreach queue.
+                "requeued": bool(company and company.queue_status == "queued"
+                                 and a.stage in queueing.CLOSED_STAGES),
                 "pending_drafts": pending_by_app.get(a.id, []),
             }
         )
