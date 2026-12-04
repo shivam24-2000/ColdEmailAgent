@@ -257,7 +257,7 @@ export default function App() {
             alt="ColdEmailAgent"
             width={38}
             height={38}
-            style={{ display: 'block', borderRadius: 'var(--radius-md)', boxShadow: '0 2px 4px rgba(37,99,235,0.2)' }}
+            style={{ display: 'block', borderRadius: 'var(--radius-md)', boxShadow: '0 2px 4px rgba(15,23,42,0.25)' }}
           />
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
