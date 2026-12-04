@@ -28,6 +28,10 @@ function useDebounced(value, delay = SEARCH_DEBOUNCE_MS) {
   return debounced
 }
 
+// Applications table rows per page (selectable; 10 by default).
+const PAGE_SIZES = [10, 20, 50]
+const DEFAULT_PAGE_SIZE = 10
+
 // Outreach-queue cards shown before "Show all".
 const QUEUE_PREVIEW = 12
 
@@ -74,6 +78,8 @@ export default function App() {
   const [sendAt, setSendAt] = useState('')
   const [filterTab, setFilterTab] = useState('all') // 'all' | 'pending' | 'sent' | 'replied' | 'inactive'
   const [searchQuery, setSearchQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
   const debouncedSearch = useDebounced(searchQuery)
   const debouncedQueueSearch = useDebounced(queueSearch)
 
@@ -191,6 +197,16 @@ export default function App() {
       return !ARCHIVED_STAGES.has(r.stage) // 'all' = active applications
     })
   }, [data?.rows, filterTab, debouncedSearch])
+
+  // Back to page 1 whenever the tab or search changes.
+  useEffect(() => setPage(1), [filterTab, debouncedSearch, pageSize])
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
+  const currentPage = Math.min(page, totalPages) // stays valid if rows shrink
+  const pagedRows = filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize)
+  const goToPage = (n) => {
+    setPage(n)
+    document.getElementById('applications')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   // Funnel Analytics Metrics
   const stats = useMemo(() => {
@@ -766,6 +782,7 @@ export default function App() {
 
       {/* Applications Pipeline Section */}
       <section
+        id="applications"
         style={{
           background: 'var(--bg-card)',
           border: '1px solid var(--border)',
@@ -900,7 +917,7 @@ export default function App() {
                     </td>
                   </tr>
                 ) : (
-                  filteredRows.map((r) => (
+                  pagedRows.map((r) => (
                     <tr
                       key={r.application_id}
                       style={{
@@ -1049,6 +1066,14 @@ export default function App() {
             </table>
           </div>
         )}
+        <Pagination
+          page={currentPage}
+          totalPages={totalPages}
+          total={filteredRows.length}
+          pageSize={pageSize}
+          onPageSize={setPageSize}
+          onChange={goToPage}
+        />
       </section>
 
       {/* Next scheduled outreach run */}
@@ -1313,5 +1338,103 @@ function NextRun({ queue }) {
         </ol>
       )}
     </section>
+  )
+}
+
+// "Showing 21–40 of 87" plus Prev / page numbers / Next.
+function Pagination({ page, totalPages, total, pageSize, onPageSize, onChange }) {
+  if (total === 0) return null
+  const from = (page - 1) * pageSize + 1
+  const to = Math.min(page * pageSize, total)
+
+  // 1 … 4 5 6 … 12: first, last, and neighbours of the current page.
+  const pages = []
+  for (let n = 1; n <= totalPages; n++) {
+    if (n === 1 || n === totalPages || Math.abs(n - page) <= 1) pages.push(n)
+    else if (pages[pages.length - 1] !== '…') pages.push('…')
+  }
+
+  return (
+    <nav
+      aria-label="Applications pages"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 10,
+        padding: '12px 16px',
+        borderTop: '1px solid var(--border)',
+        fontSize: 13,
+        color: 'var(--text-muted)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <span style={{ whiteSpace: 'nowrap' }}>
+          Showing <strong style={{ color: 'var(--text-main)' }}>{from}–{to}</strong> of{' '}
+          <strong style={{ color: 'var(--text-main)' }}>{total}</strong>
+        </span>
+        <select
+          value={pageSize}
+          onChange={(e) => onPageSize(Number(e.target.value))}
+          aria-label="Rows per page"
+          title="Rows per page"
+          style={{
+            width: 'auto',
+            flex: '0 0 auto',
+            height: 30,
+            padding: '0 26px 0 10px',
+            borderRadius: 6,
+            color: 'var(--text-secondary)',
+            cursor: 'pointer',
+          }}
+        >
+          {PAGE_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n} / page
+            </option>
+          ))}
+        </select>
+      </div>
+      {totalPages > 1 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}>
+          <button
+            className="btn-ghost btn-sm"
+            disabled={page === 1}
+            onClick={() => onChange(page - 1)}
+            aria-label="Previous page"
+            style={{ height: 30 }}
+          >
+            ‹ Prev
+          </button>
+          {pages.map((n, i) =>
+            n === '…' ? (
+              <span key={`gap${i}`} style={{ padding: '0 4px' }}>
+                …
+              </span>
+            ) : (
+              <button
+                key={n}
+                className={n === page ? 'btn-primary btn-sm' : 'btn-ghost btn-sm'}
+                onClick={() => onChange(n)}
+                aria-current={n === page ? 'page' : undefined}
+                style={{ minWidth: 30, height: 30, padding: '0 8px', justifyContent: 'center' }}
+              >
+                {n}
+              </button>
+            )
+          )}
+          <button
+            className="btn-ghost btn-sm"
+            disabled={page === totalPages}
+            onClick={() => onChange(page + 1)}
+            aria-label="Next page"
+            style={{ height: 30 }}
+          >
+            Next ›
+          </button>
+        </div>
+      )}
+    </nav>
   )
 }
