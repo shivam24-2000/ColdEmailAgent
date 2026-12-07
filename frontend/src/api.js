@@ -1,5 +1,7 @@
 // Fired when the API rejects our session, so AuthGate can show the login form.
 export const AUTH_EVENT = 'applier:unauthorized'
+// localStorage key: the finished bulk-send run whose banner was already shown.
+export const BULK_SEEN_KEY = 'applier:bulkBannerSeen'
 
 async function req(path, options = {}) {
   const res = await fetch(path, {

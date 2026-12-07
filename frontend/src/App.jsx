@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, AUTH_EVENT } from './api'
+import { api, AUTH_EVENT, BULK_SEEN_KEY } from './api'
 import DraftReview from './DraftReview'
 import AddContact from './AddContact'
 import { Icon } from './Icons'
@@ -31,6 +31,24 @@ function useDebounced(value, delay = SEARCH_DEBOUNCE_MS) {
 // Applications table rows per page (selectable; 10 by default).
 const PAGE_SIZES = [10, 20, 50]
 const DEFAULT_PAGE_SIZE = 10
+
+// The "Bulk Send Finished" banner: shown once per run, then remembered here.
+// AuthGate clears it on login so the latest result shows once per sign-in.
+const BULK_BANNER_MS = 10_000
+const readBulkSeen = () => {
+  try {
+    return window.localStorage.getItem(BULK_SEEN_KEY)
+  } catch {
+    return null
+  }
+}
+const writeBulkSeen = (id) => {
+  try {
+    window.localStorage.setItem(BULK_SEEN_KEY, id)
+  } catch {
+    /* private mode: banner may show again on reload */
+  }
+}
 
 // Outreach-queue cards shown before "Show all".
 const QUEUE_PREVIEW = 12
@@ -72,7 +90,8 @@ export default function App() {
   const [reviewId, setReviewId] = useState(null)
   const [bulk, setBulk] = useState(null)
   const [queue, setQueue] = useState(null) // next outreach run preview
-  const [bulkDismissed, setBulkDismissed] = useState(false)
+  const [bulkDismissed, setBulkDismissed] = useState(true) // finished-run banner hidden until shown once
+  const bulkShownRef = useRef(null) // finished run currently on screen
   const [queueSearch, setQueueSearch] = useState('')
   const [queueExpanded, setQueueExpanded] = useState(false)
   const [sendAt, setSendAt] = useState('')
@@ -106,6 +125,24 @@ export default function App() {
   useEffect(() => {
     api.sendAllStatus().then(setBulk).catch(() => {})
   }, [])
+
+  // A finished run's banner shows once (after login, or when the run ends
+  // while you watch) for ~10 seconds, then stays hidden across reloads.
+  const finishedRunId = bulk && !bulk.running && bulk.total > 0 ? String(bulk.finished_at || bulk.started_at || '') : null
+  useEffect(() => {
+    if (!finishedRunId) return
+    if (bulkShownRef.current !== finishedRunId) {
+      if (readBulkSeen() === finishedRunId) {
+        setBulkDismissed(true)
+        return
+      }
+      bulkShownRef.current = finishedRunId
+      writeBulkSeen(finishedRunId)
+    }
+    setBulkDismissed(false)
+    const t = setTimeout(() => setBulkDismissed(true), BULK_BANNER_MS)
+    return () => clearTimeout(t)
+  }, [finishedRunId])
 
   useEffect(() => {
     if (!bulk?.running) return

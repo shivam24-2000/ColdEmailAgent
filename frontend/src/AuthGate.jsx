@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, AUTH_EVENT } from './api'
+import { api, AUTH_EVENT, BULK_SEEN_KEY } from './api'
 import IdleTimer from './IdleTimer'
 
 // Shows a password screen until the API accepts our session cookie.
@@ -52,6 +52,11 @@ export default function AuthGate({ children }) {
       if (r?.idle_timeout_seconds) setIdleTimeout(r.idle_timeout_seconds)
       setPassword('')
       setNotice('')
+      try {
+        window.localStorage.removeItem(BULK_SEEN_KEY) // show the last bulk-send result once after sign-in
+      } catch {
+        /* ignore */
+      }
       setStatus('in')
     } catch (err) {
       setError(err.message)
