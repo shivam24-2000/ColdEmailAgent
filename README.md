@@ -63,6 +63,8 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
   - React single-page app behind a password login, with logout.
   - Review, edit, approve or reject each draft, or **Approve all** to send the whole batch now or at a scheduled time.
   - Live funnel of every application's stage, bulk-send progress, and manual triggers for reply checks and the follow-up sweep.
+  - Charts on the Active and Archived tabs: applications by status (click a status to filter the table), sent/closed per day, and how long in-flight emails have waited for a reply.
+  - Sortable, filterable table columns (company, contact, stage, last activity, silence, action), with pagination.
 
 - **Gmail Integration**:
   - OAuth 2.0 (Desktop app flow) with the `gmail.modify` scope; mail is sent from your own inbox.

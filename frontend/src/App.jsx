@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, AUTH_EVENT } from './api'
 import DraftReview from './DraftReview'
 import AddContact from './AddContact'
@@ -79,6 +79,10 @@ export default function App() {
   const [filterTab, setFilterTab] = useState('all') // 'all' | 'pending' | 'sent' | 'replied' | 'inactive'
   const [searchQuery, setSearchQuery] = useState('')
   const [page, setPage] = useState(1)
+  const [chartStage, setChartStage] = useState(null) // status picked in the tab's chart
+  const [colFilters, setColFilters] = useState(EMPTY_COL_FILTERS) // per-column table filters
+  const [sort, setSort] = useState({ key: null, dir: 'asc' })
+  const [openFilter, setOpenFilter] = useState(null) // column whose filter menu is open
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE)
   const debouncedSearch = useDebounced(searchQuery)
   const debouncedQueueSearch = useDebounced(queueSearch)
@@ -173,8 +177,8 @@ export default function App() {
     }
   }
 
-  // Filter & Search Logic
-  const filteredRows = useMemo(() => {
+  // Filter & Search Logic: tab + search first, then column filters and sort.
+  const tabRows = useMemo(() => {
     if (!data?.rows) return []
     return data.rows.filter((r) => {
       // Search match
@@ -193,13 +197,24 @@ export default function App() {
       if (filterTab === 'sent') return r.stage === 'sent'
       if (filterTab === 'replied')
         return r.stage === 'recruiter_reply' || r.stage === 'interview_request'
-      if (filterTab === 'inactive') return ARCHIVED_STAGES.has(r.stage)
-      return !ARCHIVED_STAGES.has(r.stage) // 'all' = active applications
+      if (filterTab === 'inactive')
+        return ARCHIVED_STAGES.has(r.stage) && (!chartStage || r.stage === chartStage)
+      // 'all' = active applications
+      return !ARCHIVED_STAGES.has(r.stage) && (!chartStage || r.stage === chartStage)
     })
-  }, [data?.rows, filterTab, debouncedSearch])
+  }, [data?.rows, filterTab, debouncedSearch, chartStage])
 
-  // Back to page 1 whenever the tab or search changes.
-  useEffect(() => setPage(1), [filterTab, debouncedSearch, pageSize])
+  const filteredRows = useMemo(() => sortRows(applyColFilters(tabRows, colFilters), sort), [tabRows, colFilters, sort])
+  // Stage choices offered in the Pipeline Stage filter: those present in this tab.
+  const stageOptions = useMemo(() => [...new Set(tabRows.map((r) => r.stage))], [tabRows])
+  const activeColFilters = describeColFilters(colFilters)
+
+  // Back to page 1 whenever the tab, search, filters or sort change.
+  useEffect(() => setPage(1), [filterTab, debouncedSearch, pageSize, chartStage, colFilters, sort])
+  useEffect(() => {
+    setChartStage(null)
+    setColFilters((f) => (f.stages.length ? { ...f, stages: [] } : f)) // stage choices differ per tab
+  }, [filterTab])
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const currentPage = Math.min(page, totalPages) // stays valid if rows shrink
   const pagedRows = filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize)
@@ -227,6 +242,8 @@ export default function App() {
   }, [data])
 
   // Hooks must run before the early return below.
+  const archivedRows = useMemo(() => (data?.rows || []).filter((r) => ARCHIVED_STAGES.has(r.stage)), [data])
+  const activeRows = useMemo(() => (data?.rows || []).filter((r) => !ARCHIVED_STAGES.has(r.stage)), [data])
   const allQueue = useMemo(() => data?.companies_without_application || [], [data])
   const queueTerm = debouncedQueueSearch.trim().toLowerCase()
   const filteredQueue = useMemo(
@@ -860,6 +877,67 @@ export default function App() {
           </div>
         </div>
 
+        {filterTab === 'all' && data && (
+          <StatusCharts
+            kind="active"
+            rows={activeRows}
+            total={data.rows.length}
+            selected={chartStage}
+            onSelect={(st) => setChartStage((cur) => (cur === st ? null : st))}
+          />
+        )}
+        {filterTab === 'inactive' && data && (
+          <StatusCharts
+            kind="archived"
+            rows={archivedRows}
+            total={data.rows.length}
+            selected={chartStage}
+            onSelect={(st) => setChartStage((cur) => (cur === st ? null : st))}
+          />
+        )}
+
+        {activeColFilters.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 6,
+              padding: '10px 16px',
+              borderBottom: '1px solid var(--border)',
+              fontSize: 12.5,
+            }}
+          >
+            <span style={{ color: 'var(--text-muted)' }}>Filtered by</span>
+            {activeColFilters.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => setColFilters((cur) => ({ ...cur, [f.key]: EMPTY_COL_FILTERS[f.key] }))}
+                title="Remove this filter"
+                style={{
+                  borderRadius: 'var(--radius-full)',
+                  background: 'var(--primary-subtle)',
+                  border: '1px solid var(--primary-border)',
+                  color: 'var(--primary)',
+                  padding: '2px 10px',
+                }}
+              >
+                {f.label} ✕
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => setColFilters(EMPTY_COL_FILTERS)}
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Clear all
+            </button>
+          </div>
+        )}
+
         {/* Applications Data Table */}
         {!data ? (
           <div
@@ -880,23 +958,27 @@ export default function App() {
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
               <thead>
                 <tr style={{ background: '#fafbfc', borderBottom: '1px solid var(--border)' }}>
-                  {['Company', 'Contact Recruiter', 'Pipeline Stage', 'Last Activity', 'Silence', 'Action'].map(
-                    (h) => (
-                      <th
-                        key={h}
-                        style={{
-                          padding: '12px 16px',
-                          fontSize: 12,
-                          color: 'var(--text-muted)',
-                          fontWeight: 600,
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.04em',
-                        }}
-                      >
-                        {h}
-                      </th>
-                    )
-                  )}
+                  {TABLE_COLUMNS.map((col) => (
+                    <ColumnHeader
+                      key={col.key}
+                      col={col}
+                      sort={sort}
+                      onSort={() =>
+                        setSort((cur) =>
+                          cur.key !== col.key
+                            ? { key: col.key, dir: col.firstDir }
+                            : cur.dir === col.firstDir
+                              ? { key: col.key, dir: col.firstDir === 'asc' ? 'desc' : 'asc' }
+                              : { key: null, dir: 'asc' }
+                        )
+                      }
+                      filters={colFilters}
+                      setFilters={setColFilters}
+                      stageOptions={stageOptions}
+                      open={openFilter === col.key}
+                      onOpen={(o) => setOpenFilter(o ? col.key : null)}
+                    />
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -906,9 +988,11 @@ export default function App() {
                       <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>
                         <Icon name="inbox" size={32} color="#cbd5e1" />
                         <div style={{ marginTop: 8, fontWeight: 500 }}>
-                          {debouncedSearch
-                            ? `No applications matched "${debouncedSearch}"`
-                            : 'No applications in this category yet'}
+                          {activeColFilters.length
+                            ? 'No applications match these column filters'
+                            : debouncedSearch
+                              ? `No applications matched "${debouncedSearch}"`
+                              : 'No applications in this category yet'}
                         </div>
                         <div style={{ fontSize: 12, marginTop: 4 }}>
                           Add a new contact above to begin outreach.
@@ -1341,6 +1425,247 @@ function NextRun({ queue }) {
   )
 }
 
+// ---- Applications table: column sort + filters -------------------------
+
+const EMPTY_COL_FILTERS = { company: '', contact: '', stages: [], activity: '', silence: '', action: '' }
+
+const ACTIVITY_OPTIONS = [
+  { value: 'today', label: 'Today', test: (days) => days < 1 },
+  { value: '7d', label: 'Last 7 days', test: (days) => days < 7 },
+  { value: '30d', label: 'Last 30 days', test: (days) => days < 30 },
+  { value: 'older', label: 'Older than 30 days', test: (days) => days >= 30 },
+]
+const SILENCE_OPTIONS = [
+  { value: 'none', label: 'Not waiting (—)', test: (d) => d == null },
+  { value: '0-2', label: '0–2 business days', test: (d) => d != null && d <= 2 },
+  { value: '3-5', label: '3–5 business days', test: (d) => d != null && d >= 3 && d <= 5 },
+  { value: '6-9', label: '6–9 business days', test: (d) => d != null && d >= 6 && d <= 9 },
+  { value: '10+', label: '10+ business days', test: (d) => d != null && d >= 10 },
+]
+const ACTION_OPTIONS = [
+  { value: 'review', label: 'Needs review', test: (r) => r.pending_drafts.length > 0 },
+  { value: 'none', label: 'Nothing to do', test: (r) => r.pending_drafts.length === 0 },
+]
+const STAGE_ORDER = Object.keys(STAGE_CONFIG).concat(['duplicate_suppressed'])
+
+const activityDate = (r) => parseUtc(r.last_contact_at || r.sent_at)
+const daysAgo = (d) => (Date.now() - d.getTime()) / 86_400_000
+
+// firstDir: the direction the first click sorts by (newest / longest first for dates and silence).
+const TABLE_COLUMNS = [
+  { key: 'company', label: 'Company', firstDir: 'asc', value: (r) => (r.company || '').toLowerCase() },
+  { key: 'contact', label: 'Contact Recruiter', firstDir: 'asc', value: (r) => (r.contact_name || r.contact_email || '').toLowerCase() },
+  { key: 'stages', label: 'Pipeline Stage', firstDir: 'asc', value: (r) => STAGE_ORDER.indexOf(r.stage) },
+  { key: 'activity', label: 'Last Activity', firstDir: 'desc', value: (r) => activityDate(r)?.getTime() ?? null },
+  { key: 'silence', label: 'Silence', firstDir: 'desc', value: (r) => r.business_days_silent },
+  { key: 'action', label: 'Action', firstDir: 'desc', value: (r) => r.pending_drafts.length },
+]
+
+function applyColFilters(rows, f) {
+  const company = f.company.toLowerCase().trim()
+  const contact = f.contact.toLowerCase().trim()
+  const activity = ACTIVITY_OPTIONS.find((o) => o.value === f.activity)
+  const silence = SILENCE_OPTIONS.find((o) => o.value === f.silence)
+  const action = ACTION_OPTIONS.find((o) => o.value === f.action)
+  return rows.filter((r) => {
+    if (company && !`${r.company} ${r.role || ''}`.toLowerCase().includes(company)) return false
+    if (contact && !`${r.contact_name || ''} ${r.contact_email || ''}`.toLowerCase().includes(contact)) return false
+    if (f.stages.length && !f.stages.includes(r.stage)) return false
+    if (activity) {
+      const d = activityDate(r)
+      if (!d || !activity.test(daysAgo(d))) return false
+    }
+    if (silence && !silence.test(r.business_days_silent)) return false
+    if (action && !action.test(r)) return false
+    return true
+  })
+}
+
+function sortRows(rows, { key, dir }) {
+  const col = TABLE_COLUMNS.find((c) => c.key === key)
+  if (!col) return rows
+  const sign = dir === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    const va = col.value(a)
+    const vb = col.value(b)
+    if (va == null && vb == null) return 0
+    if (va == null) return 1 // blanks always last
+    if (vb == null) return -1
+    return va < vb ? -sign : va > vb ? sign : 0
+  })
+}
+
+const stageLabel = (st) => STAGE_CONFIG[st]?.label || st.replace(/_/g, ' ')
+
+function describeColFilters(f) {
+  const out = []
+  if (f.company.trim()) out.push({ key: 'company', label: `Company: “${f.company.trim()}”` })
+  if (f.contact.trim()) out.push({ key: 'contact', label: `Contact: “${f.contact.trim()}”` })
+  if (f.stages.length) out.push({ key: 'stages', label: `Stage: ${f.stages.map(stageLabel).join(', ')}` })
+  const pick = (opts, v) => opts.find((o) => o.value === v)?.label
+  if (f.activity) out.push({ key: 'activity', label: `Last activity: ${pick(ACTIVITY_OPTIONS, f.activity)}` })
+  if (f.silence) out.push({ key: 'silence', label: `Silence: ${pick(SILENCE_OPTIONS, f.silence)}` })
+  if (f.action) out.push({ key: 'action', label: `Action: ${pick(ACTION_OPTIONS, f.action)}` })
+  return out
+}
+
+function isColFiltered(f, key) {
+  return Array.isArray(f[key]) ? f[key].length > 0 : Boolean(String(f[key]).trim())
+}
+
+// Header cell: click the label to sort; the funnel opens that column's filter.
+function ColumnHeader({ col, sort, onSort, filters, setFilters, stageOptions, open, onOpen }) {
+  const ref = useRef(null)
+  const [pos, setPos] = useState(null) // menu position; fixed so the table's scroll box can't clip it
+  const filtered = isColFiltered(filters, col.key)
+  const sorted = sort.key === col.key
+
+  const toggle = () => {
+    if (!open && ref.current) {
+      const r = ref.current.getBoundingClientRect()
+      setPos({ top: r.bottom + 4, left: Math.max(8, Math.min(r.left, window.innerWidth - 228)) })
+    }
+    onOpen(!open)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const close = () => onOpen(false)
+    const onDown = (e) => ref.current && !ref.current.contains(e.target) && close()
+    const onKey = (e) => e.key === 'Escape' && close()
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [open, onOpen])
+
+  const set = (v) => setFilters((cur) => ({ ...cur, [col.key]: v }))
+  const radio = (opts) => (
+    <div style={{ display: 'grid', gap: 2 }}>
+      {[{ value: '', label: 'Any' }, ...opts].map((o) => (
+        <label key={o.value} className="colfilter-option">
+          <input type="radio" name={`f-${col.key}`} checked={filters[col.key] === o.value} onChange={() => set(o.value)} />
+          {o.label}
+        </label>
+      ))}
+    </div>
+  )
+
+  let body
+  if (col.key === 'company' || col.key === 'contact')
+    body = (
+      <input
+        type="text"
+        autoFocus
+        value={filters[col.key]}
+        onChange={(e) => set(e.target.value)}
+        onKeyDown={(e) => e.key === 'Enter' && onOpen(false)}
+        placeholder={col.key === 'company' ? 'Company or role contains…' : 'Name or email contains…'}
+        style={{ height: 32, fontSize: 12.5 }}
+      />
+    )
+  else if (col.key === 'stages')
+    body = (
+      <div style={{ display: 'grid', gap: 2 }}>
+        {stageOptions.length === 0 && <span style={{ color: 'var(--text-muted)' }}>No stages in this tab</span>}
+        {stageOptions.map((st) => (
+          <label key={st} className="colfilter-option">
+            <input
+              type="checkbox"
+              checked={filters.stages.includes(st)}
+              onChange={(e) => set(e.target.checked ? [...filters.stages, st] : filters.stages.filter((x) => x !== st))}
+            />
+            {stageLabel(st)}
+          </label>
+        ))}
+      </div>
+    )
+  else if (col.key === 'activity') body = radio(ACTIVITY_OPTIONS)
+  else if (col.key === 'silence') body = radio(SILENCE_OPTIONS)
+  else body = radio(ACTION_OPTIONS)
+
+  const arrow = sorted ? (sort.dir === 'asc' ? '↑' : '↓') : ''
+  return (
+    <th
+      aria-sort={sorted ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      style={{
+        padding: '8px 10px 8px 16px',
+        fontSize: 12,
+        color: 'var(--text-muted)',
+        fontWeight: 600,
+        textTransform: 'uppercase',
+        letterSpacing: '0.04em',
+        position: 'relative',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      <div ref={ref} style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+        <button type="button" className="colhead-btn" onClick={onSort} title={`Sort by ${col.label}`} style={{ color: sorted ? 'var(--text-main)' : undefined }}>
+          {col.label}
+          <span style={{ width: 10, display: 'inline-block', color: 'var(--primary)' }}>{arrow}</span>
+        </button>
+        <button
+          type="button"
+          className="colhead-btn"
+          aria-label={`Filter ${col.label}`}
+          aria-expanded={open}
+          title={`Filter ${col.label}`}
+          onClick={toggle}
+          style={{
+            padding: 4,
+            color: filtered ? 'var(--primary)' : undefined,
+            background: filtered || open ? 'var(--primary-subtle)' : undefined,
+          }}
+        >
+          <Icon name="filter" size={12} />
+        </button>
+        {open && pos && (
+          <div
+            role="dialog"
+            aria-label={`Filter ${col.label}`}
+            style={{
+              position: 'fixed',
+              top: pos.top,
+              left: pos.left,
+              zIndex: 30,
+              width: 220,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-md)',
+              boxShadow: 'var(--shadow-lg)',
+              padding: 12,
+              textTransform: 'none',
+              letterSpacing: 'normal',
+              fontWeight: 400,
+              fontSize: 13,
+              color: 'var(--text-main)',
+              whiteSpace: 'normal',
+              display: 'grid',
+              gap: 10,
+            }}
+          >
+            {body}
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <button type="button" className="btn-ghost btn-sm" disabled={!filtered} onClick={() => set(EMPTY_COL_FILTERS[col.key])}>
+                Clear
+              </button>
+              <button type="button" className="btn-primary btn-sm" onClick={() => onOpen(false)}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </th>
+  )
+}
+
 // "Showing 21–40 of 87" plus Prev / page numbers / Next.
 function Pagination({ page, totalPages, total, pageSize, onPageSize, onChange }) {
   if (total === 0) return null
@@ -1436,5 +1761,275 @@ function Pagination({ page, totalPages, total, pageSize, onPageSize, onChange })
         </div>
       )}
     </nav>
+  )
+}
+
+// Status charts for the Active and Archived tabs. Each status gets its own
+// colour (distinct from the badge reds, so bounces and rejections can be told
+// apart when stacked).
+const CHART_KINDS = {
+  active: {
+    series: [
+      { stage: 'draft', label: 'Draft', color: '#94a3b8' },
+      { stage: 'pending_approval', label: 'Pending Review', color: '#f59e0b' },
+      { stage: 'sent', label: 'In Flight', color: '#3b82f6' },
+      { stage: 'recruiter_reply', label: 'Recruiter Replied', color: '#22c55e' },
+      { stage: 'interview_request', label: 'Interview Request', color: '#15803d' },
+    ],
+    summary: (n, total) => `${n} of ${total} applications still open`,
+    timeTitle: 'Sent per day',
+    timeVerb: 'sent',
+    dateOf: (r) => r.sent_at,
+    empty: 'No active applications yet. Approved and sent emails will be charted here.',
+  },
+  archived: {
+    series: [
+      { stage: 'bounced', label: 'Email Bounced', color: '#f59e0b' },
+      { stage: 'rejection', label: 'Not Moving Forward', color: '#dc2626' },
+      { stage: 'ghosted_dead', label: 'Ghosted / Closed', color: '#94a3b8' },
+      { stage: 'duplicate_suppressed', label: 'Duplicate', color: '#8b5cf6' },
+    ],
+    summary: (n, total) => `${n} of ${total} applications closed (${Math.round((n / Math.max(1, total)) * 100)}%)`,
+    timeTitle: 'Closed per day',
+    timeVerb: 'closed',
+    dateOf: (r) => r.last_contact_at || r.sent_at,
+    empty: 'Nothing archived yet. Bounced, rejected and ghosted applications will be charted here.',
+  },
+}
+const CHART_DAYS = 14
+
+// Sent applications waiting on a reply, by business days of silence.
+const SILENCE_BUCKETS = [
+  { label: '0–2 days', test: (d) => d <= 2 },
+  { label: '3–5 days', test: (d) => d >= 3 && d <= 5 },
+  { label: '6–9 days', test: (d) => d >= 6 && d <= 9 },
+  { label: '10+ days', test: (d) => d >= 10 },
+]
+
+// API timestamps are naive UTC; read them as UTC.
+const parseUtc = (s) => (s ? new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z') : null)
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+
+function StatusCharts({ kind, rows, total, selected, onSelect }) {
+  const [hoverDay, setHoverDay] = useState(null)
+  const { series, summary, timeTitle, timeVerb, dateOf, empty } = CHART_KINDS[kind]
+
+  const counts = Object.fromEntries(series.map((s) => [s.stage, 0]))
+  rows.forEach((r) => (counts[r.stage] = (counts[r.stage] || 0) + 1))
+  const count = rows.length
+  const maxCount = Math.max(1, ...Object.values(counts))
+
+  // Closed per day over the last two weeks, by date of last contact.
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const days = Array.from({ length: CHART_DAYS }, (_, i) => {
+    const d = new Date(today)
+    d.setDate(d.getDate() - (CHART_DAYS - 1 - i))
+    return { date: d, key: dayKey(d), byStage: {}, total: 0 }
+  })
+  const byKey = Object.fromEntries(days.map((d) => [d.key, d]))
+  rows.forEach((r) => {
+    const d = parseUtc(dateOf(r))
+    const bucket = d && byKey[dayKey(d)]
+    if (!bucket) return
+    bucket.byStage[r.stage] = (bucket.byStage[r.stage] || 0) + 1
+    bucket.total += 1
+  })
+  const maxDay = Math.max(1, ...days.map((d) => d.total))
+  const inWindow = days.reduce((n, d) => n + d.total, 0)
+  const fmtDay = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+  const waiting = rows.filter((r) => r.stage === 'sent' && r.business_days_silent != null)
+  const silence = SILENCE_BUCKETS.map((b) => ({ ...b, n: waiting.filter((r) => b.test(r.business_days_silent)).length }))
+  const maxSilence = Math.max(1, ...silence.map((b) => b.n))
+
+  const card = {
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border)',
+    borderRadius: 'var(--radius-md)',
+    padding: 16,
+    minWidth: 0,
+  }
+  const title = { margin: 0, fontSize: 13, fontWeight: 600, color: 'var(--text-main)' }
+  const sub = { margin: '2px 0 14px', fontSize: 12, color: 'var(--text-muted)' }
+
+  if (count === 0)
+    return (
+      <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--border)', color: 'var(--text-muted)', fontSize: 13 }}>
+        {empty}
+      </div>
+    )
+
+  return (
+    <div
+      style={{
+        padding: 16,
+        borderBottom: '1px solid var(--border)',
+        background: 'var(--bg-main)',
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+        gap: 16,
+      }}
+    >
+      {/* By status */}
+      <section style={card} aria-label={`${kind} applications by status`}>
+        <h3 style={title}>By status</h3>
+        <p style={sub}>
+          {summary(count, total)}. Click a status to filter the table.
+        </p>
+        <div style={{ display: 'grid', gap: 10 }}>
+          {series.map((s) => {
+            const n = counts[s.stage] || 0
+            const active = selected === s.stage
+            const dimmed = selected && !active
+            return (
+              <button
+                key={s.stage}
+                type="button"
+                onClick={() => onSelect(s.stage)}
+                disabled={n === 0}
+                aria-pressed={active}
+                title={n ? `Show only ${s.label}` : undefined}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '150px 1fr 64px',
+                  alignItems: 'center',
+                  gap: 10,
+                  width: '100%',
+                  padding: '4px 6px',
+                  margin: '-4px -6px',
+                  border: 'none',
+                  boxShadow: 'none',
+                  borderRadius: 6,
+                  background: active ? 'var(--bg-hover)' : 'transparent',
+                  cursor: n ? 'pointer' : 'default',
+                  opacity: dimmed ? 0.45 : 1,
+                  textAlign: 'left',
+                  font: 'inherit',
+                }}
+              >
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, background: s.color, flexShrink: 0 }} />
+                  {s.label}
+                </span>
+                <span style={{ height: 14, background: 'var(--bg-card-subtle)', borderRadius: 4, overflow: 'hidden' }}>
+                  <span
+                    style={{
+                      display: 'block',
+                      height: '100%',
+                      width: `${(n / maxCount) * 100}%`,
+                      minWidth: n ? 3 : 0,
+                      background: s.color,
+                      borderRadius: '0 4px 4px 0',
+                      transition: 'width 300ms ease',
+                    }}
+                  />
+                </span>
+                <span style={{ fontSize: 12.5, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                  <strong style={{ color: 'var(--text-main)' }}>{n}</strong>
+                  <span style={{ color: 'var(--text-muted)' }}> · {Math.round((n / count) * 100)}%</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Over time */}
+      <section style={card} aria-label={`${kind} applications per day`}>
+        <h3 style={title}>{timeTitle}</h3>
+        <p style={sub}>
+          {hoverDay != null && days[hoverDay].total > 0
+            ? `${fmtDay(days[hoverDay].date)}: ` +
+              series.filter((s) => days[hoverDay].byStage[s.stage])
+                .map((s) => `${days[hoverDay].byStage[s.stage]} ${s.label.toLowerCase()}`)
+                .join(', ')
+            : `Last ${CHART_DAYS} days · ${inWindow} ${timeVerb}`}
+        </p>
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 110 }} onMouseLeave={() => setHoverDay(null)}>
+          {days.map((d, i) => (
+            <div
+              key={d.key}
+              onMouseEnter={() => setHoverDay(i)}
+              title={`${fmtDay(d.date)}: ${d.total} ${timeVerb}`}
+              style={{ flex: 1, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 2, cursor: 'default' }}
+            >
+              {d.total > 0 && (
+                <span style={{ fontSize: 10.5, textAlign: 'center', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                  {d.total}
+                </span>
+              )}
+              <div
+                style={{
+                  height: `${(d.total / maxDay) * 80}%`,
+                  minHeight: d.total ? 3 : 1,
+                  display: 'flex',
+                  flexDirection: 'column-reverse',
+                  borderRadius: '3px 3px 0 0',
+                  overflow: 'hidden',
+                  background: d.total ? 'transparent' : 'var(--border)',
+                  opacity: hoverDay != null && hoverDay !== i ? 0.5 : 1,
+                }}
+              >
+                {series.map((s) =>
+                  d.byStage[s.stage] ? (
+                    <div
+                      key={s.stage}
+                      style={{
+                        flex: d.byStage[s.stage],
+                        background: s.color,
+                        opacity: selected && selected !== s.stage ? 0.3 : 1,
+                        borderTop: '1px solid var(--bg-card)',
+                      }}
+                    />
+                  ) : null
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 11, color: 'var(--text-muted)' }}>
+          <span>{fmtDay(days[0].date)}</span>
+          <span>Today</span>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', marginTop: 10, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+          {series.filter((s) => counts[s.stage]).map((s) => (
+            <span key={s.stage} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: s.color }} />
+              {s.label}
+            </span>
+          ))}
+        </div>
+      </section>
+
+      {kind === 'active' && waiting.length > 0 && (
+        <section style={card} aria-label="Sent applications waiting for a reply">
+          <h3 style={title}>Waiting for a reply</h3>
+          <p style={sub}>{waiting.length} in flight, by business days since the last email</p>
+          <div style={{ display: 'grid', gap: 10 }}>
+            {silence.map((b) => (
+              <div key={b.label} style={{ display: 'grid', gridTemplateColumns: '70px 1fr 28px', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{b.label}</span>
+                <span style={{ height: 14, background: 'var(--bg-card-subtle)', borderRadius: 4, overflow: 'hidden' }}>
+                  <span
+                    style={{
+                      display: 'block',
+                      height: '100%',
+                      width: `${(b.n / maxSilence) * 100}%`,
+                      minWidth: b.n ? 3 : 0,
+                      background: '#3b82f6',
+                      borderRadius: '0 4px 4px 0',
+                      transition: 'width 300ms ease',
+                    }}
+                  />
+                </span>
+                <strong style={{ fontSize: 12.5, textAlign: 'right', color: 'var(--text-main)', fontVariantNumeric: 'tabular-nums' }}>
+                  {b.n}
+                </strong>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
   )
 }

@@ -222,3 +222,42 @@ textarea {
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* Applications table: sortable header labels, filter buttons and menu options */
+.colhead-btn,
+.colhead-btn:hover:not(:disabled) {
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.colhead-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.colhead-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+.colfilter-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.colfilter-option:hover {
+  background: var(--bg-hover);
+}
+.colfilter-option input {
+  width: auto;
+  margin: 0;
+}
