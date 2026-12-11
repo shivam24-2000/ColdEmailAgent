@@ -50,7 +50,7 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
   2. Names from the team page plus pattern-guessed addresses (`first.last@`, …), accepted only when a mailbox-level verifier confirms them.
   3. **Hunter.io** domain search, when `HUNTER_ENABLED=true` and a key is set.
   4. A hiring or general inbox published on the site (`careers@`, `talent@`, `info@`).
-  5. The conventional `careers@<domain>` inbox when nothing is published, if the domain has MX records. If it bounces, `hr@<domain>` is queued automatically.
+  5. The conventional `careers@<domain>` inbox when nothing is published, if the domain has MX records. If it bounces, `hr@<domain>` is queued automatically (at most `GUESSED_RETRIES_PER_DAY` such retries are drafted per day).
 
   The free MX check proves a domain accepts mail, not that a mailbox exists; bounces are detected by the reply poller and never followed up.
 
@@ -215,6 +215,7 @@ cd ColdEmailAgent
    | `REPLY_POLL_MINUTES` | Frequency of inbox polling for candidate threads (e.g. `15`) |
    | `OUTREACH_ENABLED` | `true` to run the daily outreach job (weekdays only) |
    | `OUTREACH_PER_DAY` | Companies drafted per weekday (start around 15 to protect your Gmail reputation) |
+   | `GUESSED_RETRIES_PER_DAY` | After a guessed `careers@` bounces, at most this many `hr@` retries are drafted per day (default 2; the rest wait for later days; `0` disables the retry) |
    | `OUTREACH_HOUR` | UTC hour the daily outreach starts (`3` = 08:30 IST) |
    | `NUDGE1_BUSINESS_DAYS` | Weekdays of silence before the first follow-up draft (e.g. `5`) |
    | `NUDGE2_BUSINESS_DAYS` | Weekdays before the second follow-up (`0` disables) |

@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     default_target_role: str = "Full-time Backend Software Engineer"
     outreach_enabled: bool = False
     outreach_per_day: int = 2
+    # After careers@ bounces, at most this many hr@ retries are drafted per day;
+    # the rest wait in the queue for later days. Guessed hr@ bounces ~35% of the
+    # time, so this keeps one day's bounces from piling up. 0 disables the retry.
+    guessed_retries_per_day: int = 2
     outreach_hour: int = 3  # UTC (03:00 UTC = 08:30 IST)
     database_url: str = ""  # loaded from DATABASE_URL in .env (Supabase PostgreSQL URI)
 

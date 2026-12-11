@@ -11,7 +11,7 @@ from sqlalchemy import select
 from .config import settings
 from .db import SessionLocal
 from .models import Application, Contact, EmailDraft, ReplyEvent
-from .services import classify, drafting, gmail, llm, nudge, queueing
+from .services import classify, drafting, gmail, llm, nudge, queueing, state_store
 from .services.discovery import chain as discovery_chain
 from .services.discovery import quota as discovery_quota
 
@@ -72,6 +72,8 @@ def _queue_next_inbox(db, app: Application) -> bool:
     drafts a fresh email to it — still pending approval, never auto-sent.
     """
     contact = app.contact
+    if settings.guessed_retries_per_day <= 0:
+        return False
     if contact is None or contact.source != "guessed_inbox" or "@" not in contact.email:
         return False
     local, domain = contact.email.split("@", 1)
@@ -88,6 +90,29 @@ def _queue_next_inbox(db, app: Application) -> bool:
     company.priority = 0
     company.notes = ((company.notes or "") + f" | {contact.email} bounced, trying {nxt.email}").strip()
     return True
+
+
+def _is_inbox_retry(contact: Contact | None) -> bool:
+    """True for a follow-up guessed inbox (hr@), i.e. one queued after careers@ bounced."""
+    if contact is None or contact.source != "guessed_inbox" or "@" not in contact.email:
+        return False
+    return contact.email.split("@", 1)[0] != discovery_chain.GUESSED_INBOXES[0]
+
+
+_RETRY_STATE_KEY = "inbox_retries"
+
+
+def _retries_today() -> int:
+    s = state_store.load(_RETRY_STATE_KEY, {}) or {}
+    return int(s.get("count", 0)) if s.get("day") == _today() else 0
+
+
+def _record_retry() -> None:
+    state_store.save(_RETRY_STATE_KEY, {"day": _today(), "count": _retries_today() + 1})
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 REQUEUE_PRIORITY = 1000  # after everything else in the queue
@@ -231,17 +256,26 @@ def daily_outreach(
         "attempted": 0, "drafted": 0, "no_contact": 0, "errors": [], "companies": []
     }
     try:
-        for company in queueing.next_batch(db, limit, min_priority, max_priority):
+        # Fetch extra: hr@ retries over today's cap are skipped (they stay
+        # queued for a later day) and shouldn't shrink the day's batch.
+        retries_left = max(0, settings.guessed_retries_per_day - _retries_today())
+        for company in queueing.next_batch(db, limit + 200, min_priority, max_priority):
+            if summary["attempted"] >= limit:
+                break
             if deadline is not None and time.monotonic() >= deadline:
                 summary["partial"] = True
                 break
-            summary["attempted"] += 1
 
             contact = db.scalar(
                 select(Contact)
                 .where(Contact.company_id == company.id)
                 .order_by(Contact.id.desc())
             )
+            is_retry = _is_inbox_retry(contact)
+            if is_retry and retries_left <= 0:
+                summary["retries_deferred"] = summary.get("retries_deferred", 0) + 1
+                continue
+            summary["attempted"] += 1
 
             # 1. Discover a contact if we don't already have one.
             if contact is None:
@@ -308,6 +342,9 @@ def daily_outreach(
 
             company.queue_status = "done"
             db.commit()
+            if is_retry:
+                retries_left -= 1
+                _record_retry()
             summary["drafted"] += 1
             summary["companies"].append(
                 {
