@@ -24,7 +24,7 @@ def default_attachments(resume_variant: str | None = None) -> list[str]:
 # Contact sources whose names are trustworthy enough to greet: picked by a person
 # or returned by a people-search provider. Names scraped from web pages are
 # skipped, since they can be link text ("Click Here") rather than a person.
-NAMED_SOURCES = {"manual", "hunter", "snov"}
+NAMED_SOURCES = {"manual", "hunter", "snov", "prospeo"}
 
 
 def greeting_name(contact: Contact | None) -> str | None:

@@ -1,14 +1,16 @@
-"""Contact-discovery chain: Hunter.io -> page scrape -> pattern-guess + verify.
+"""Contact-discovery chain: Prospeo -> page scrape -> pattern-guess + verify ->
+Hunter.io -> published inbox -> careers@.
 
 Returns a single best contact (or None) with a ``source`` tag describing which
-strategy produced it: 'hunter' | 'scrape' | 'pattern_verified'.
+strategy produced it: 'prospeo' | 'scrape' | 'pattern_verified' | 'hunter' |
+'scrape_generic' | 'guessed_inbox'.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from . import hunter, pattern_guess, scraper, verify
+from . import hunter, pattern_guess, prospeo, scraper, verify
 
 
 @dataclass
@@ -16,7 +18,7 @@ class DiscoveredContact:
     email: str
     name: str | None
     title: str | None
-    source: str          # hunter | scrape | pattern_verified
+    source: str          # prospeo | scrape | pattern_verified | hunter | ...
     verified: bool
     confidence: int | None = None
     detail: str | None = None  # human-readable note (page url, verify status, etc.)
@@ -86,12 +88,15 @@ def discover_contact(
     person_first: str | None = None,
     person_last: str | None = None,
 ) -> DiscoveredContact | None:
-    """Find the best contact for a domain, cheapest strategy first.
+    """Find the best contact for a domain.
 
-    Order is deliberate: the free tiers run before the metered API, but a
-    *named* contact always beats a shared role inbox, because the outreach is
+    A *named* contact always beats a shared role inbox, because the outreach is
     personalised to a specific person and lands badly in an unowned mailbox.
+    Prospeo goes first because it returns an actual recruiter with a verified
+    address; when its key is missing or its daily/monthly quota is spent it
+    returns None at once and the free tiers take over.
 
+      0. Prospeo: a recruiter/TA/engineering manager with a verified email
       1. scrape the company's own pages for a named person's address
       2. scrape names off the team page, then pattern-guess + verify
       3. Hunter.io (metered)
@@ -99,6 +104,22 @@ def discover_contact(
       5. careers@<domain> if the domain receives mail (hr@ after a bounce)
     """
     scraped: list[dict] = []
+
+    # --- Strategy 0 (metered): Prospeo people search + verified email ---
+    try:
+        hit = prospeo.find_contact(domain)
+    except Exception:  # noqa: BLE001 - a provider outage must not stop the batch
+        hit = None
+    if hit:
+        where = f", {hit['country']}" if hit.get("country") else ""
+        return DiscoveredContact(
+            email=hit["email"],
+            name=hit.get("name"),
+            title=hit.get("title"),
+            source="prospeo",
+            verified=True,  # only_verified_email: Prospeo confirmed the mailbox
+            detail=f"prospeo verified email{where}",
+        )
 
     # --- Strategy 1 (free): a named person's address published on their site ---
     try:

@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     hunter_api_key: str = ""
     # Off = discovery and verification never call Hunter, even with a key set.
     hunter_enabled: bool = True
+    # Prospeo is tried first for every company: a named recruiter + verified email.
+    prospeo_api_key: str = ""
+    prospeo_enabled: bool = True
     # Role-specific resume variants live at {resume_dir}/resume_{variant}.pdf
     # (e.g. resume_ai_engineer.pdf). Applications carry the variant to attach;
     # anything unset falls back to resume_default_variant.

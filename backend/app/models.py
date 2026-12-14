@@ -24,7 +24,7 @@ def utcnow() -> datetime:
 #   | rejection | ghosted_dead | bounced
 # EmailDraft.type:   outreach | nudge1 | nudge2
 # EmailDraft.status: pending | approved | sent | rejected
-# Contact.source:    hunter | scrape | pattern_verified
+# Contact.source:    prospeo | hunter | snov | manual | scrape | pattern_verified | scrape_generic | guessed_inbox
 
 
 class Company(Base):
@@ -59,7 +59,7 @@ class Contact(Base):
     name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email: Mapped[str] = mapped_column(String(320))
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    source: Mapped[str] = mapped_column(String(32))  # hunter|scrape|pattern_verified
+    source: Mapped[str] = mapped_column(String(32))  # see Contact.source above
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 

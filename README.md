@@ -45,7 +45,8 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
   - Add target companies (name, domain, target role, priority) to a queue; on weekdays at `OUTREACH_HOUR` (UTC) the outreach job works through up to `OUTREACH_PER_DAY` of them, lowest priority number first.
   - For each company it finds a contact, drafts an email and stages it as **pending approval**. It never sends.
 
-- **Contact Discovery** (free tiers first):
+- **Contact Discovery** (a named recruiter first):
+  0. **Prospeo** people search, when `PROSPEO_API_KEY` is set: a recruiter, talent-acquisition partner or engineering manager at the company (India-based first) with a Prospeo-verified email. Costs about 2 credits per contact found; when the daily request cap or monthly credits run out it is skipped until they reset.
   1. A named person's address published on the company's own pages (BeautifulSoup scraping of team/about/careers pages, respecting `robots.txt`).
   2. Names from the team page plus pattern-guessed addresses (`first.last@`, …), accepted only when a mailbox-level verifier confirms them.
   3. **Hunter.io** domain search, when `HUNTER_ENABLED=true` and a key is set.
@@ -220,6 +221,7 @@ cd ColdEmailAgent
    | `NUDGE1_BUSINESS_DAYS` | Weekdays of silence before the first follow-up draft (e.g. `5`) |
    | `NUDGE2_BUSINESS_DAYS` | Weekdays before the second follow-up (`0` disables) |
    | `NUDGE_DEAD_BUSINESS_DAYS` | Weekdays before an application is marked `ghosted_dead` |
+   | `PROSPEO_API_KEY` / `PROSPEO_ENABLED` | Prospeo recruiter search, tried first for every company (free plan: 100 credits/month, 50 requests/day) |
    | `HUNTER_ENABLED` / `HUNTER_API_KEY` | Optional Hunter.io contact search |
    | `DASHBOARD_PASSWORD` | Dashboard login password (required on Vercel; optional locally) |
    | `SESSION_SECRET` | Signs login cookies; change it to sign out every session |
