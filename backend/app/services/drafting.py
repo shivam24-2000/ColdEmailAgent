@@ -21,6 +21,20 @@ def default_attachments(resume_variant: str | None = None) -> list[str]:
     return [resume_ref(resume_variant)]
 
 
+# Contact sources whose names are trustworthy enough to greet: picked by a person
+# or returned by a people-search provider. Names scraped from web pages are
+# skipped, since they can be link text ("Click Here") rather than a person.
+NAMED_SOURCES = {"manual", "hunter", "snov"}
+
+
+def greeting_name(contact: Contact | None) -> str | None:
+    """The name to greet ("Hi Priya,"), or None for the generic "Hi,"."""
+    if contact is None or contact.source not in NAMED_SOURCES:
+        return None
+    name = (contact.name or "").strip()
+    return name if name and name.split()[0].isalpha() else None
+
+
 def latest_contact(db: Session, company_id: int) -> Contact | None:
     return db.scalar(
         select(Contact)
@@ -77,12 +91,14 @@ def generate_draft_for_application(
     if not company:
         raise ValueError(f"Company {app.company_id} not found for application {app.id}")
 
+    contact = db.get(Contact, app.contact_id) if app.contact_id else None
     result = personalize.generate_outreach(
         company_name=company.name,
         company_domain=company.domain,
         company_notes=company.notes,
         role=app.role or settings.default_target_role,
         resume_variant=app.resume_variant,
+        greet_name=greeting_name(contact),
     )
 
     draft = EmailDraft(

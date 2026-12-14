@@ -303,8 +303,9 @@ def generate_outreach(
     """Return {'subject': str, 'body': str} for one company-personalized email.
 
     Personalization is driven by the company alone. ``greet_name`` only changes the
-    greeting line, and is meant for names the user typed in themselves (quick-send)
-    — the automated pipeline deliberately leaves it unset.
+    greeting line. It is set only for trustworthy names: ones the user typed in
+    (quick-send, manual contact) or a people-search provider returned (see
+    ``drafting.greeting_name``). Scraped and guessed contacts keep "Hi,".
     """
     company_context = ""
     if company_domain:
