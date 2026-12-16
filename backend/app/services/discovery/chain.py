@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from ...config import settings
 from . import hunter, pattern_guess, prospeo, scraper, verify
 
 
@@ -101,7 +102,7 @@ def discover_contact(
       2. scrape names off the team page, then pattern-guess + verify
       3. Hunter.io (metered)
       4. a generic role inbox found while scraping
-      5. careers@<domain> if the domain receives mail (hr@ after a bounce)
+      5. only if GUESS_INBOXES is on: careers@<domain> (hr@ after a bounce)
     """
     scraped: list[dict] = []
 
@@ -189,6 +190,8 @@ def discover_contact(
     # careers@ is the most common hiring inbox; hr@ is tried only after
     # careers@ bounces (see jobs.poll_replies). The MX check proves the domain
     # takes mail, not that the mailbox exists, so a bounce is the real test.
+    if not settings.guess_inboxes:
+        return None
     return guessed_inbox(domain, GUESSED_INBOXES[0])
 
 

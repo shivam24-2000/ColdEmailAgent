@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..models import Application, Company, Contact, EmailDraft
-from . import personalize
+from . import job_boards, personalize
 from .resume import resume_ref
 
 
@@ -92,6 +92,9 @@ def generate_draft_for_application(
         raise ValueError(f"Company {app.company_id} not found for application {app.id}")
 
     contact = db.get(Contact, app.contact_id) if app.contact_id else None
+    opening = job_boards.best_opening(db, company.id)
+    if opening:
+        app.role = opening.title
     result = personalize.generate_outreach(
         company_name=company.name,
         company_domain=company.domain,
@@ -99,6 +102,9 @@ def generate_draft_for_application(
         role=app.role or settings.default_target_role,
         resume_variant=app.resume_variant,
         greet_name=greeting_name(contact),
+        recipient_title=contact.title if contact else None,
+        opening={"title": opening.title, "location": job_boards.place(opening.location), "url": opening.url}
+        if opening else None,
     )
 
     draft = EmailDraft(

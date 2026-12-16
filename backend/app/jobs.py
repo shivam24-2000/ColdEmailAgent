@@ -10,9 +10,10 @@ from sqlalchemy import select
 
 from .config import settings
 from .db import SessionLocal
-from .models import Application, Contact, EmailDraft, ReplyEvent
-from .services import classify, drafting, gmail, llm, nudge, queueing, state_store
+from .models import Application, BackupContact, Company, Contact, EmailDraft, ReplyEvent
+from .services import classify, drafting, gmail, job_boards, llm, nudge, queueing, state_store
 from .services.discovery import chain as discovery_chain
+from .services.discovery import prospeo
 from .services.discovery import quota as discovery_quota
 
 # Stages we stop polling (definitive outcomes).
@@ -72,7 +73,7 @@ def _queue_next_inbox(db, app: Application) -> bool:
     drafts a fresh email to it — still pending approval, never auto-sent.
     """
     contact = app.contact
-    if settings.guessed_retries_per_day <= 0:
+    if not settings.guess_inboxes or settings.guessed_retries_per_day <= 0:
         return False
     if contact is None or contact.source != "guessed_inbox" or "@" not in contact.email:
         return False
@@ -97,6 +98,19 @@ def _is_inbox_retry(contact: Contact | None) -> bool:
     if contact is None or contact.source != "guessed_inbox" or "@" not in contact.email:
         return False
     return contact.email.split("@", 1)[0] != discovery_chain.GUESSED_INBOXES[0]
+
+
+def _is_unproven_guess(db, contact: Contact | None) -> bool:
+    """True for a guessed inbox we have no evidence for: never used, or bounced."""
+    if contact is None or contact.source != "guessed_inbox":
+        return False
+    return db.scalar(
+        select(Application.id).where(
+            Application.contact_id == contact.id,
+            Application.sent_at.is_not(None),
+            Application.stage != "bounced",
+        )
+    ) is None
 
 
 _RETRY_STATE_KEY = "inbox_retries"
@@ -235,11 +249,98 @@ def poll_replies() -> dict:
         db.close()
 
 
+WAITING = "waiting"  # queue_status: nobody found while the people search was spent
+MISSES_PER_DRAFT = 2  # companies without a contact a day may look at, per draft
+
+
+def _release_waiting(db) -> None:
+    """Put parked companies back in the queue now that the search works again."""
+    for company in db.scalars(select(Company).where(Company.queue_status == WAITING)):
+        company.queue_status = "queued"
+    db.commit()
+
+
+def refresh_openings(deadline: float | None = None) -> dict:
+    """Update the list of fitting open roles from companies' job boards."""
+    db = SessionLocal()
+    try:
+        return job_boards.refresh(
+            db, lambda: deadline is not None and time.monotonic() >= deadline
+        )
+    finally:
+        db.close()
+
+
+# No second email while the company has an answer, or an email still to approve.
+_BLOCKS_SECOND = ("draft", "pending_approval", "recruiter_reply", "interview_request", "rejection")
+
+
+def second_contacts(deadline: float | None = None) -> dict:
+    """Draft to a second person where the first stayed silent or bounced.
+
+    One second person per company, at most ``second_contacts_per_day`` a day.
+    Only stages drafts for approval, like everything else here.
+    """
+    summary: dict = {"drafted": 0, "errors": 0}
+    if settings.second_contact_business_days <= 0:
+        return summary
+    db = SessionLocal()
+    try:
+        used = select(BackupContact.company_id).where(BackupContact.used_at.is_not(None))
+        blocked = select(Application.company_id).where(Application.stage.in_(_BLOCKS_SECOND))
+        spares = db.scalars(
+            select(BackupContact)
+            .where(BackupContact.used_at.is_(None),
+                   BackupContact.company_id.not_in(used),
+                   BackupContact.company_id.not_in(blocked))
+            .order_by(BackupContact.id)
+        ).all()
+        done: set[int] = set()
+        for spare in spares:
+            if summary["drafted"] >= settings.second_contacts_per_day or (
+                deadline is not None and time.monotonic() >= deadline
+            ):
+                break
+            if spare.company_id in done:
+                continue
+            apps = db.scalars(
+                select(Application).where(Application.company_id == spare.company_id)
+            ).all()
+            live = [a for a in apps if a.stage == "sent"]
+            if not apps or any(
+                nudge.business_days_silent(a) < settings.second_contact_business_days
+                for a in live
+            ):
+                continue
+            done.add(spare.company_id)
+            company = db.get(Company, spare.company_id)
+            try:
+                contact = Contact(company_id=spare.company_id, name=spare.name,
+                                  email=spare.email, title=spare.title,
+                                  source=spare.source, verified=spare.verified)
+                db.add(contact)
+                spare.used_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.flush()
+                app = drafting.ensure_application(
+                    db, company.id, f"Full-time {_fulltime_role(company.target_role)}",
+                    contact_id=contact.id, resume_variant=company.resume_variant,
+                )
+                drafting.generate_draft_for_application(db, app)
+                summary["drafted"] += 1
+            except Exception:  # noqa: BLE001 - one failure shouldn't stop the rest
+                db.rollback()
+                summary["errors"] += 1
+        return summary
+    finally:
+        db.close()
+
+
 def daily_outreach(
     limit: int | None = None,
     min_priority: int | None = None,
     max_priority: int | None = None,
     deadline: float | None = None,
+    max_misses: int | None = None,
 ) -> dict:
     """Work through the company queue: discover a contact, then stage a draft.
 
@@ -249,9 +350,15 @@ def daily_outreach(
     ``deadline`` is a ``time.monotonic()`` value: no new company is started after
     it, so a serverless invocation finishes inside its time limit. The summary
     then carries ``partial=True`` and the next cron tick picks up the rest.
+
+    ``limit`` counts companies with someone to email. A company where nobody can
+    be found doesn't use up the day, but ``max_misses`` bounds how many of those
+    one run looks at.
     """
     db = SessionLocal()
     limit = limit or settings.outreach_per_day
+    if max_misses is None:
+        max_misses = MISSES_PER_DRAFT * settings.outreach_per_day
     summary: dict = {
         "attempted": 0, "drafted": 0, "no_contact": 0, "errors": [], "companies": []
     }
@@ -259,8 +366,10 @@ def daily_outreach(
         # Fetch extra: hr@ retries over today's cap are skipped (they stay
         # queued for a later day) and shouldn't shrink the day's batch.
         retries_left = max(0, settings.guessed_retries_per_day - _retries_today())
+        if prospeo.available():
+            _release_waiting(db)
         for company in queueing.next_batch(db, limit + 200, min_priority, max_priority):
-            if summary["attempted"] >= limit:
+            if summary["attempted"] >= limit or summary["no_contact"] >= max_misses:
                 break
             if deadline is not None and time.monotonic() >= deadline:
                 summary["partial"] = True
@@ -271,6 +380,8 @@ def daily_outreach(
                 .where(Contact.company_id == company.id)
                 .order_by(Contact.id.desc())
             )
+            if not settings.guess_inboxes and _is_unproven_guess(db, contact):
+                contact = None  # look for a real person instead
             is_retry = _is_inbox_retry(contact)
             if is_retry and retries_left <= 0:
                 summary["retries_deferred"] = summary.get("retries_deferred", 0) + 1
@@ -279,6 +390,7 @@ def daily_outreach(
 
             # 1. Discover a contact if we don't already have one.
             if contact is None:
+                searched = prospeo.available()
                 try:
                     found = discovery_chain.discover_contact(company.domain or "")
                 except Exception as e:  # noqa: BLE001 - keep the batch going
@@ -297,9 +409,15 @@ def daily_outreach(
                         )
                         db.commit()
                         break
-                    company.queue_status = "skipped"
-                    company.notes = ((company.notes or "") + " | no contact found").strip()
+                    if searched and prospeo.available():
+                        company.queue_status = "skipped"
+                        company.notes = ((company.notes or "") + " | no contact found").strip()
+                    else:
+                        # The people search was out of credits or requests, so
+                        # this one hasn't had a fair try: park it until it's back.
+                        company.queue_status = WAITING
                     db.commit()
+                    summary["attempted"] -= 1
                     summary["no_contact"] += 1
                     summary["companies"].append(
                         {"company": company.name, "result": "no_contact"}

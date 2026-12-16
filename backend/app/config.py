@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     # the rest wait in the queue for later days. Guessed hr@ bounces ~35% of the
     # time, so this keeps one day's bounces from piling up. 0 disables the retry.
     guessed_retries_per_day: int = 2
+    # Email careers@/hr@ at companies that don't publish them? Off by default:
+    # 27% of the guesses bounced and none led to an interview.
+    guess_inboxes: bool = False
+    # Weekdays of silence before a second person at the company is drafted to
+    # (0 disables), and how many such drafts a day may add.
+    second_contact_business_days: int = 7
+    second_contacts_per_day: int = 5
     outreach_hour: int = 3  # UTC (03:00 UTC = 08:30 IST)
     database_url: str = ""  # loaded from DATABASE_URL in .env (Supabase PostgreSQL URI)
 

@@ -119,6 +119,14 @@ def process_application(
         app.stage = "ghosted_dead"
         return "marked_ghosted_dead"
 
+    # Someone else at the company has been written to since: let this one rest.
+    if db.scalar(
+        select(Application.id).where(
+            Application.company_id == app.company_id, Application.id > app.id
+        )
+    ):
+        return None
+
     if settings.nudge2_business_days and bdays >= settings.nudge2_business_days:
         if _existing_nudge(db, app.id, 2) is None:
             _create_nudge_draft(db, app, 2, bdays)

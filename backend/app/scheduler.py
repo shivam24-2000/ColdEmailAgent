@@ -21,7 +21,14 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .config import settings
-from .jobs import check_ghosting, daily_outreach, poll_replies
+from .jobs import (
+    MISSES_PER_DRAFT,
+    check_ghosting,
+    daily_outreach,
+    poll_replies,
+    refresh_openings,
+    second_contacts,
+)
 from .services import bulk_send, job_log, state_store
 
 _log = logging.getLogger("applier.jobs")
@@ -85,6 +92,19 @@ def _daily_due_at(last_day: str | None, hour: int, weekdays_only: bool) -> datet
 def _ghost_due_at(state: dict) -> datetime:
     return _daily_due_at(
         state.get("check_ghosting", {}).get("last_day"), settings.ghost_check_hour, False
+    )
+
+
+def _openings_due_at(state: dict) -> datetime | None:
+    """An hour before outreach, so the day's drafts use this morning's jobs."""
+    if not settings.outreach_enabled:
+        return None
+    o = state.get("refresh_openings", {})
+    if o.get("day") == _now().date().isoformat() and not o.get("complete"):
+        return _EPOCH
+    return _daily_due_at(
+        o.get("day") if o.get("complete") else None,
+        max(settings.outreach_hour - 1, 0), True,
     )
 
 
@@ -163,6 +183,21 @@ def tick(budget_s: float = DEFAULT_BUDGET_S) -> dict:
             return _run("check_ghosting", check_ghosting)
 
         out["check_ghosting"] = _with_lease("check_ghosting", do_ghost)
+        out["second_contacts"] = _with_lease(
+            "second_contacts",
+            lambda: _run("second_contacts", second_contacts, deadline=deadline),
+        )
+
+    due = _openings_due_at(state)
+    if due is not None and due <= now and time.monotonic() < deadline:
+        def do_openings():
+            today = now.date().isoformat()
+            result = _run("refresh_openings", refresh_openings, deadline=deadline)
+            # An error waits for tomorrow rather than failing every minute.
+            _update_state("refresh_openings", day=today, complete=not result.get("partial"))
+            return result
+
+        out["refresh_openings"] = _with_lease("refresh_openings", do_openings)
 
     due = _outreach_due_at(state)
     if due is not None and due <= now and time.monotonic() < deadline:
@@ -171,17 +206,21 @@ def tick(budget_s: float = DEFAULT_BUDGET_S) -> dict:
             o = s.get("daily_outreach", {})
             today = now.date().isoformat()
             done_today = o.get("attempted", 0) if o.get("day") == today else 0
+            missed_today = o.get("missed", 0) if o.get("day") == today else 0
+            misses_left = MISSES_PER_DRAFT * settings.outreach_per_day - missed_today
             remaining = max(0, settings.outreach_per_day - done_today)
-            if remaining == 0:
+            if remaining == 0 or misses_left <= 0:
                 _update_state("daily_outreach", day=today, attempted=done_today, complete=True)
                 return {"skipped": "daily quota already worked"}
-            result = _run("daily_outreach", daily_outreach, limit=remaining, deadline=deadline)
+            result = _run("daily_outreach", daily_outreach, limit=remaining,
+                          deadline=deadline, max_misses=misses_left)
             attempted = done_today + int(result.get("attempted", 0) or 0)
             # Done for today unless we stopped early only because time ran out.
             complete = not result.get("partial") or attempted >= settings.outreach_per_day
             if "error" in result:
                 complete = True  # don't hammer a failing job every minute
-            _update_state("daily_outreach", day=today, attempted=attempted, complete=complete)
+            _update_state("daily_outreach", day=today, attempted=attempted, complete=complete,
+                          missed=missed_today + int(result.get("no_contact", 0) or 0))
             return result
 
         out["daily_outreach"] = _with_lease("daily_outreach", do_outreach)

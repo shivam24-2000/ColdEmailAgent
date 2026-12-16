@@ -1,11 +1,14 @@
+import logging
 import os
 import threading
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 # True inside a Vercel serverless function (Vercel sets VERCEL=1).
 ON_VERCEL = bool(os.getenv("VERCEL"))
@@ -38,6 +41,34 @@ _schema_lock = threading.Lock()
 _schema_ready = False
 
 
+def _lock_down(conn) -> None:
+    """Close Supabase's public REST API to this app's tables.
+
+    Supabase lets its `anon` and `authenticated` roles read and write every new
+    table in `public` unless row-level security is on. This app connects as the
+    tables' owner, which row-level security doesn't restrict.
+    """
+    if conn.dialect.name != "postgresql":
+        return
+    exposed = conn.scalars(
+        text(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+            "AND NOT rowsecurity AND tablename = ANY(:names)"
+        ),
+        {"names": list(Base.metadata.tables)},
+    ).all()
+    if not exposed:
+        return
+    roles = conn.scalars(
+        text("SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')")
+    ).all()
+    conn.execute(text("SET LOCAL lock_timeout = '5s'"))
+    for table in exposed:
+        conn.execute(text(f'ALTER TABLE public."{table}" ENABLE ROW LEVEL SECURITY'))
+        for role in roles:
+            conn.execute(text(f'REVOKE ALL ON public."{table}" FROM {role}'))
+
+
 def ensure_schema() -> None:
     """Create any missing tables, once per process.
 
@@ -52,7 +83,14 @@ def ensure_schema() -> None:
             return
         from . import models  # noqa: F401  (register tables before create_all)
 
-        Base.metadata.create_all(bind=engine)
+        with engine.begin() as conn:
+            Base.metadata.create_all(bind=conn)
+            try:
+                # Same transaction, so a new table is never visible unprotected.
+                with conn.begin_nested():
+                    _lock_down(conn)
+            except Exception:
+                logger.exception("Could not turn on row-level security")
         _schema_ready = True
 
 

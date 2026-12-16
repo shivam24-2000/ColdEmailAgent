@@ -22,7 +22,7 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
             │   Discovery &     │        │       │   Gmail OAuth 2.0   │
             │   Verification    │        │       │   Service           │
             │ (Scraping, Hunter,│        │       │  (Sending, Reply    │
-            │ careers@ fallback)│        │       │   Polling, Labels)  │
+            │ published inbox)  │        │       │   Polling, Labels)  │
             └───────────────────┘        │       └───┬─────────────────┘
                                          │           │
             ┌───────────────────┐        │           │
@@ -42,7 +42,7 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
 ## Key Features
 
 - **Company Queue & Daily Outreach**:
-  - Add target companies (name, domain, target role, priority) to a queue; on weekdays at `OUTREACH_HOUR` (UTC) the outreach job works through up to `OUTREACH_PER_DAY` of them, lowest priority number first.
+  - Add target companies (name, domain, target role, priority) to a queue; on weekdays at `OUTREACH_HOUR` (UTC) the outreach job works through up to `OUTREACH_PER_DAY` of them: companies with a fitting live job first, then lowest priority number first.
   - For each company it finds a contact, drafts an email and stages it as **pending approval**. It never sends.
 
 - **Contact Discovery** (a named recruiter first):
@@ -51,13 +51,19 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
   2. Names from the team page plus pattern-guessed addresses (`first.last@`, …), accepted only when a mailbox-level verifier confirms them.
   3. **Hunter.io** domain search, when `HUNTER_ENABLED=true` and a key is set.
   4. A hiring or general inbox published on the site (`careers@`, `talent@`, `info@`).
-  5. The conventional `careers@<domain>` inbox when nothing is published, if the domain has MX records. If it bounces, `hr@<domain>` is queued automatically (at most `GUESSED_RETRIES_PER_DAY` such retries are drafted per day).
+  5. Only when `GUESS_INBOXES=true`: an unpublished `careers@<domain>`, then `hr@<domain>` if it bounces. Off by default because about a quarter of these guesses bounced.
+
+  A company where nobody is found doesn't use up one of the day's drafts. If the people search was out of credits, it's parked as `waiting` and retried when they renew.
 
   The free MX check proves a domain accepts mail, not that a mailbox exists; bounces are detected by the reply poller and never followed up.
 
-- **AI-Personalized Emails**:
-  - Drafted by **Anthropic Claude** (default `claude-haiku-5-5` at low effort, about $0.001 per draft).
-  - Grounded in your resume text and the company's own website (homepage, about, product and careers pages); the prompt forbids inventing products, metrics or connections.
+- **Live Job Openings** (an hour before outreach):
+  - Finds the job board each company links to from its site (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) and keeps open backend/Java roles in India, or remote roles open to Asia or worldwide.
+  - Companies with a fitting role go to the front of the queue, and the email names the job and links to it.
+
+- **Personalized Emails**:
+  - Your background, the job, your links and the sign-off are fixed text filled in by the app, so every email is short (about 100-130 words) and accurate.
+  - **Anthropic Claude** (default `claude-haiku-5-5`) writes one sentence on why your experience fits the company, based on its own website. The sentence is checked, and left out when it's too long, makes a claim it shouldn't, or the site gives nothing concrete.
   - Your resume PDF is attached to every outreach email; follow-ups reply in the same thread without re-attaching it.
 
 - **Human-in-the-Loop Review Dashboard**:
@@ -78,6 +84,7 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
 - **Follow-ups & Ghosting Detection** (daily sweep at 08:00 UTC):
   - After `NUDGE1_BUSINESS_DAYS` weekdays of silence, Claude drafts a short follow-up; a second one after `NUDGE2_BUSINESS_DAYS` (`0` disables it). Both wait for approval.
   - After `NUDGE_DEAD_BUSINESS_DAYS` the application is marked `ghosted_dead` and follow-ups stop. Any reply stops the sequence.
+  - After `SECOND_CONTACT_BUSINESS_DAYS` weekdays of silence (or a bounce), a draft to a second person is staged if one is stored in `backup_contacts`. Follow-ups to the first person then stop.
 
 - **Safety Guardrails**:
   - Approval gate: one code path sends mail, and only for drafts you approved.
@@ -216,7 +223,9 @@ cd ColdEmailAgent
    | `REPLY_POLL_MINUTES` | Frequency of inbox polling for candidate threads (e.g. `15`) |
    | `OUTREACH_ENABLED` | `true` to run the daily outreach job (weekdays only) |
    | `OUTREACH_PER_DAY` | Companies drafted per weekday (start around 15 to protect your Gmail reputation) |
-   | `GUESSED_RETRIES_PER_DAY` | After a guessed `careers@` bounces, at most this many `hr@` retries are drafted per day (default 2; the rest wait for later days; `0` disables the retry) |
+   | `GUESS_INBOXES` | Email unpublished `careers@`/`hr@` addresses when nobody else is found (default `false`) |
+   | `SECOND_CONTACT_BUSINESS_DAYS` / `SECOND_CONTACTS_PER_DAY` | When to draft to a second person at a silent company (default `7`; `0` disables) and how many a day (default `5`) |
+   | `GUESSED_RETRIES_PER_DAY` | With `GUESS_INBOXES=true`: after a guessed `careers@` bounces, at most this many `hr@` retries are drafted per day (default 2; the rest wait for later days; `0` disables the retry) |
    | `OUTREACH_HOUR` | UTC hour the daily outreach starts (`3` = 08:30 IST) |
    | `NUDGE1_BUSINESS_DAYS` | Weekdays of silence before the first follow-up draft (e.g. `5`) |
    | `NUDGE2_BUSINESS_DAYS` | Weekdays before the second follow-up (`0` disables) |
@@ -317,7 +326,7 @@ The frontend dashboard will be available at: [http://localhost:5173](http://loca
    ]}
    ```
 
-   Lower `priority` numbers are drafted first. `GET /api/queue` shows what's next. For a contact you found yourself (e.g. on LinkedIn), use **Add Contact** in the dashboard, which drafts immediately.
+   Companies with a fitting live job are drafted first, then lower `priority` numbers. `GET /api/queue` shows what's next. For a contact you found yourself (e.g. on LinkedIn), use **Add Contact** in the dashboard, which drafts immediately.
 2. **Review drafts** on the dashboard each morning after the outreach run; edit, reject or approve.
 3. **Send.** Approve one draft to send it now, or **Approve all** to send the batch 1–3 minutes apart (optionally scheduled).
 4. **Track.** Replies, bounces and follow-up drafts appear on the dashboard automatically.

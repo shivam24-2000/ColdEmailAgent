@@ -1,99 +1,73 @@
-"""LLM-powered, humanized outreach drafting, personalized per company.
+"""Outreach drafting: fixed, factual email text plus one AI-written sentence.
 
-Produces a distinct subject + body for each application. Personalization draws
-on: the candidate's resume, the specific company (name + scraped site context +
-notes), and the role framing (full-time roles for an experienced engineer). The
-recipient is deliberately not a personalization input: the email has to land with
-whoever handles hiring, whether that's a named recruiter or a careers@ inbox.
+The candidate's facts, the job being applied for, the links and the sign-off are
+written by code, so they're always present and always true. The LLM supplies one
+optional sentence on why his experience fits this company, and that sentence is
+dropped unless it passes ``_clean_fit``. Earlier versions let the LLM fill a
+whole template, which claimed "I've been following ..." in every email and lost
+the LinkedIn/GitHub line in nearly all of them.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 from ..config import settings
 from . import llm
 from .discovery import scraper
 from .resume import resume_text
 
-SYSTEM = """You personalize a proven cold-outreach email for an experienced Software Engineer \
-with 3+ years of experience building and operating scalable backend services and distributed systems. \
-The candidate already wrote the email style and structure he wants; your job is to adapt it to ONE \
-specific company — NOT to rewrite it in your own voice. Preserve his wording, rhythm, brevity, and \
-grounded, professional tone. Fill the blanks; do not editorialize or pad.
+FIT_SYSTEM = """You write ONE sentence for a job-application email from a backend engineer \
+(Java, Spring Boot, microservices, fault tolerance, Oracle SQL tuning). The sentence connects his \
+real experience to an engineering problem this particular company has.
 
-Personalization is about the COMPANY, never the recipient. The email goes to \
-whoever handles engineering hiring there (a recruiter, engineering manager, founder, or shared \
-careers inbox), so it must read well to any of them. Do not guess at or reference the \
-reader's role, seniority, or team.
-
-This is the template and voice to follow closely:
-
-  {{greeting}}
-
-  I'll keep this short.
-
-  I'm Shivam, a Software Engineer with 3+ years of experience building scalable backend \
-and distributed systems, currently working as SDE-I at Bank of America. I've been following \
-{{company}}'s work on {{specific_area}}, and {{why_it_matters}}.
-
-  At Bank of America, I develop and operate Spring Boot microservices handling nearly 1 million daily requests, \
-focusing on high availability, distributed fault-tolerance (retries, circuit breakers), and SQL performance optimization. \
-I also optimized Oracle SQL queries and indexes, improving data retrieval performance by 60%. {{bridge}} I'm currently looking to explore \
-Software Engineer / Backend Developer opportunities with your team — {{availability}}.
-
-  {{specific_ask}}
-
-  I've attached my resume. If my background in scalable backend systems and reliable production services \
-could fit a team at {{company}}, I'd really appreciate the chance to chat.
-
-  Either way, thanks for reading — I appreciate it.
-
-  Cheers,
-  Shivam Singhal
+The email already says where he works, his years of experience, his request volume and his SQL \
+results, so don't repeat those.
 
 Rules:
-- Keep it SHORT — roughly 130-170 words in the body, same paragraphing as above.
-- {{greeting}} = exactly the greeting line provided in the input.
-- {{specific_area}} is the make-or-break slot: a CONCRETE thing this company actually does — a named product, platform, research direction, customer segment, or engineering problem — drawn only from the provided company context. If the context is thin, use a genuinely accurate description of the company's domain; NEVER invent a product, launch, metric, or detail you weren't given, and never write vague filler like "your work in tech".
-- {{why_it_matters}}: a short clause on why that specific work appeals to him as an engineer (e.g. the architecture, scale, or product challenge behind it). Grounded, not gushing.
-- {{bridge}}: at most one short sentence connecting his backend and distributed systems experience to what this company builds, ONLY if there's a genuine overlap in the resume; otherwise leave it empty.
-- {{specific_ask}}: one or two sentences directly asking to be considered for a Software Engineer / Backend Developer role at {{company}} in the role(s) given — and, if this isn't the right person, to be pointed to whoever handles engineering hiring.
-- Do NOT add new claims about the candidate beyond the resume. Do NOT invent a shared connection or that he uses their product.
-- Keep the candidate's phrases ("I'll keep this short.", "Either way, thanks for reading — I appreciate it.", "Cheers,").
-- End with the sign-off block using the exact contact line provided.
+- One plain sentence, at most 25 words, starting with "That" or "The same". Simple words, no jargon chains.
+- Name something concrete the company does, taken only from the company context given.
+- Say what carries over from his work. No praise and no statement of feelings: never say he follows, \
+admires, loves, uses or is excited by the company.
+- Don't claim experience that isn't in his resume, and don't claim to know the company's internals, \
+stack, scale or challenges beyond the context.
+- Be technically correct; an engineer will read this. Retries and circuit breakers keep a service \
+responding when something it depends on fails. They do NOT prevent duplicates, secure data or make \
+queries faster. SQL tuning makes reads faster, nothing else.
+- Keep it modest: describe shared work, not results he would deliver. No superlatives or user counts.
+- If the context is empty, off-topic or too thin for a concrete link, return an empty string.
 
-Return ONLY a JSON object: {"subject": "...", "body": "..."}. Subject is short, specific, low-hype, and names the company and role (e.g. "Software Engineer (Backend & Distributed Systems) — Shivam Singhal for {{company}}"). Body is the full email including sign-off."""
+Example: "That's close to running payment collections, where a slow bank API shouldn't take checkout down with it."
 
-# Everything that is identical across companies comes first (candidate facts,
-# resume), the per-company parts last. OpenAI caches a repeated prompt prefix
-# and bills it at a 90% discount, so this ordering is worth real money at volume.
-USER_TEMPLATE = """Fill the template for one company (given at the end).
+Return ONLY JSON: {"fit": "..."}"""
 
-CANDIDATE FACTS (use these exactly):
-Name: {name}
-Background: {year} from {school}
-Prior experience: {prior}
-Availability: {availability}
-Sign-off contact line (use verbatim under "{name}"):
-{email} | {phone}
-{links}
-
-Resume (for grounding the credibility line; do not copy jargon wholesale):
+FIT_USER = """RESUME:
 {resume}
 
-GREETING LINE (use verbatim): {greeting}
+COMPANY: {company}
+JOB: {role}
 
-TARGET COMPANY: {company}
-ROLE THE CANDIDATE WANTS: {role}
+COMPANY CONTEXT (from its own website):
+{context}
 
-COMPANY CONTEXT (scraped from their own site — homepage, about, product, \
-customer and engineering pages; may be empty — if empty, describe their domain \
-accurately from the company name and do NOT invent specifics):
-{company_context}
+Return only the JSON object."""
 
-Produce the JSON now. The {{specific_area}} must be concrete and true for \
-{company}. Return only the JSON object."""
+_FIT_BANNED = re.compile(
+    r"follow(ing|ed)?\b|admir|excit|passion|impress|inspir|\blove|thrill|fascinat|"
+    r"perfect|ideal|million|billion|your (recent )?(funding|launch)|https?:|\{|\}", re.I)
+
+
+def _clean_fit(text: str | None) -> str:
+    """The fit sentence if it's safe to send, else ''."""
+    t = " ".join((text or "").split()).replace(" \u2014 ", ", ").replace("\u2014", ", ")
+    if not t or len(t.split()) > 32 or _FIT_BANNED.search(t) or re.search(r"\d", t):
+        return ""
+    if re.search(r"(circuit breaker|retr(y|ies))[^.]*(twice|duplicat|double|secur|fraud)", t, re.I):
+        return ""  # a common wrong claim about what those patterns do
+    if not re.match(r"(That|The same)\b", t) or re.search(r"[.!?]\s+\S", t):
+        return ""
+    return t if t.endswith(".") else t.rstrip("!?") + "."
 
 
 # Follow-ups are short and formulaic, so they're filled from templates rather than
@@ -165,130 +139,52 @@ def generate_nudge(
     return {"subject": subject, "body": body}
 
 
-GENERIC_SYSTEM = """You write a short, warm, and professional cold email to a company's shared \
-inbox (careers@/hr@/jobs@) for a Software Engineer with 3+ years of experience (currently SDE-I at \
-Bank of America) seeking Software Engineer / Backend Developer roles. There is NO named recipient, \
-so it greets the team generically — but it must still feel like a real, impactful engineer wrote it, \
-not a generic blast.
-
-Follow the candidate's own voice and structure closely:
-
-  Hello,
-
-  I'll keep this short.
-
-  I'm Shivam, a Software Engineer with 3+ years of experience building and operating scalable \
-backend microservices and distributed systems (currently at Bank of America). I've been following \
-{{company}}'s work on {{specific_area}}, and I'd be genuinely excited to contribute to your engineering team.
-
-  In my current role at Bank of America, I develop and operate microservices handling ~1M daily requests \
-across Docker and OpenShift, optimizing SQL query performance by 60% and implementing fault-tolerant patterns. \
-Outside work, I built NexCode AI, whose backend integrates the Claude API with multi-model fallback. I'm exploring Software Engineer / \
-Backend Engineer roles — {{availability}}.
-
-  {{eager_ask}}
-
-  I've attached my resume. If there's a fit on your backend, platform, or product engineering teams, I'd \
-really appreciate the chance to connect.
-
-  Either way, thanks for reading — I appreciate it.
-
-  Cheers,
-  Shivam Singhal
-
-Rules:
-- 130-170 words. Keep the candidate's natural tone ("I'll keep this short.", "Either way, thanks for reading — I appreciate it.", "Cheers,").
-- {{specific_area}} must be a CONCRETE, TRUE thing the company does, from the provided context or an accurate description of their domain — never vague filler, never invented.
-- {{eager_ask}}: one or two sentences that clearly, warmly ask to be considered for an engineering role and to be pointed to the right person if this isn't the primary engineering inbox — professional and proactive without being pushy.
-- Do not invent a name or pretend to know a specific person.
-- End with the exact contact line provided under "Shivam Singhal".
-
-Return ONLY JSON: {"subject": "...", "body": "..."}. Subject is short and specific (e.g. "Software Engineer (Backend / Distributed Systems) — Shivam Singhal keen to join {{company}}")."""
-
-GENERIC_USER = """Write the generic-inbox email for this company.
-
-CANDIDATE FACTS (use exactly):
-{name}; {year} from {school}; prior experience: {prior}; {availability}
-Sign-off contact line (verbatim under "{name}"):
-{email} | {phone}
-{links}
-
-TARGET COMPANY: {company}
-ROLE THE CANDIDATE WANTS: {role}
-
-COMPANY CONTEXT (scraped; may be empty — if empty, describe their domain \
-accurately and invent nothing):
-{company_context}
-
-Resume (for grounding the credibility line):
-{resume}
-
-Return only the JSON object."""
-
-
-def generate_generic_outreach(
-    *,
-    company_name: str,
-    company_domain: str | None,
-    company_notes: str | None,
-    role: str,
-    resume_variant: str | None = None,
-) -> dict:
-    """Eager, name-free outreach for a role inbox (careers@/hr@). No recipient."""
-    company_context = ""
-    if company_domain:
+def _fit_sentence(company: str, domain: str | None, notes: str | None, role: str,
+                  resume_variant: str | None) -> str:
+    """One checked sentence tying the candidate's work to the company, or ''."""
+    context = ""
+    if domain:
         try:
-            company_context = scraper.fetch_context_text(company_domain)
-        except Exception:  # noqa: BLE001
-            company_context = ""
-    if company_notes:
-        company_context = f"{company_notes}\n{company_context}".strip()
-
-    name = settings.candidate_name or "Shivam Singhal"
-    user = GENERIC_USER.format(
-        name=name,
-        year=settings.candidate_year,
-        school=settings.candidate_school,
-        prior=settings.candidate_prior,
-        availability=settings.candidate_availability,
-        email=settings.candidate_email,
-        phone=settings.candidate_phone,
-        links=settings.candidate_links,
-        company=company_name,
-        role=role,
-        company_context=company_context or "(none available)",
-        resume=resume_text(resume_variant),
-    )
-    last_err: Exception | None = None
-    for _ in range(3):
+            context = scraper.fetch_context_text(domain)
+        except Exception:  # noqa: BLE001 - context is best-effort grounding
+            context = ""
+    if not context:
+        return ""  # nothing true to say, so say nothing
+    user = FIT_USER.format(resume=resume_text(resume_variant), company=company,
+                           role=role, context=context)
+    for _ in range(2):
         raw = llm.chat(
             model=settings.openai_draft_model,
-            system=GENERIC_SYSTEM,
+            system=FIT_SYSTEM,
             user=user,
-            max_tokens=6000,
+            max_tokens=4000,  # reasoning tokens count against this
             temperature=0.8,
             reasoning_effort=settings.openai_draft_reasoning_effort,
             json_mode=True,
         )
         try:
-            data = _extract_json(raw)
-            subject = (data.get("subject") or "").strip()
-            body = (data.get("body") or "").strip()
-            if subject and body:
-                return {"subject": subject, "body": body}
-            last_err = ValueError(f"incomplete: {raw[:120]!r}")
-        except (ValueError, KeyError) as e:
-            last_err = e
-    raise ValueError(f"LLM failed to produce a generic draft after 3 tries: {last_err}")
+            fit = _extract_json(raw).get("fit")
+        except (ValueError, AttributeError):
+            continue
+        if not (fit or "").strip():
+            return ""
+        fit = _clean_fit(fit)
+        if fit:
+            return fit
+    return ""
 
 
-def _extract_json(text: str) -> dict:
-    text = text.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text[text.find("{"):]
-    start, end = text.find("{"), text.rfind("}")
-    return json.loads(text[start : end + 1])
+_ENGINEER_TITLE = re.compile(r"engineer|technology|\bcto\b|software|developer", re.I)
+
+
+def _ask(recipient_title: str | None, has_opening: bool) -> str:
+    if recipient_title and _ENGINEER_TITLE.search(recipient_title):
+        return ("If this is your team, could we talk for 15 minutes? If not, could you point "
+                "me to the right person?")
+    if has_opening:
+        return ("Could you consider me for this role, or point me to the person hiring for it?")
+    return ("Do you have an opening that fits, or could you point me to the person who "
+            "handles engineering hiring?")
 
 
 def generate_outreach(
@@ -299,62 +195,74 @@ def generate_outreach(
     role: str,
     resume_variant: str | None = None,
     greet_name: str | None = None,
+    recipient_title: str | None = None,
+    opening: dict | None = None,
 ) -> dict:
-    """Return {'subject': str, 'body': str} for one company-personalized email.
+    """Return {'subject': str, 'body': str} for one company.
 
-    Personalization is driven by the company alone. ``greet_name`` only changes the
-    greeting line. It is set only for trustworthy names: ones the user typed in
-    (quick-send, manual contact) or a people-search provider returned (see
-    ``drafting.greeting_name``). Scraped and guessed contacts keep "Hi,".
+    ``opening`` ({title, location, url}) is a live job to write about; without
+    one the email asks about backend roles in general. ``greet_name`` is set
+    only for trustworthy names (see ``drafting.greeting_name``).
     """
-    company_context = ""
-    if company_domain:
-        try:
-            company_context = scraper.fetch_context_text(company_domain)
-        except Exception:  # noqa: BLE001 - context is best-effort grounding
-            company_context = ""
-    if company_notes:
-        company_context = f"{company_notes}\n{company_context}".strip()
+    fit = _fit_sentence(company_name, company_domain, company_notes,
+                        opening["title"] if opening else role, resume_variant)
+    if opening:
+        place = f" ({opening['location']})" if opening.get("location") else ""
+        intro = f"I'm interested in your {opening['title']} role{place}:\n{opening['url']}"
+        subject = f"{opening['title']} at {company_name}: Java/Spring Boot, 3+ years"
+    else:
+        intro = f"I'm looking for a full-time backend engineering role at {company_name}."
+        subject = f"Backend engineer for {company_name}: Java/Spring Boot, 3+ years"
 
-    user = USER_TEMPLATE.format(
-        resume=resume_text(resume_variant),
-        name=settings.candidate_name,
-        email=settings.candidate_email,
-        phone=settings.candidate_phone,
-        links=settings.candidate_links,
-        school=settings.candidate_school,
-        year=settings.candidate_year,
-        prior=settings.candidate_prior,
-        availability=settings.candidate_availability,
-        company=company_name,
-        role=role,
-        greeting=f"Hi {greet_name.split()[0]}," if greet_name else "Hi,",
-        company_context=company_context or "(none available)",
+    background = (
+        "I'm an SDE-I at Bank of America with 3+ years in Java and Spring Boot. I build and run "
+        "microservices that handle about 1 million requests a day, and I improved data retrieval "
+        "performance by 60% by tuning our Oracle SQL queries and indexes."
+    )
+    if fit:
+        background += f" {fit}"
+    availability = settings.candidate_availability.strip().rstrip(".")
+    closing = "My resume is attached."
+    if availability:
+        if availability.lower().startswith("available"):
+            availability = f"I'm {availability[0].lower()}{availability[1:]}"
+        closing += f" {availability}."
+    links = "\n".join(x.strip() for x in settings.candidate_links.split(" | ") if x.strip())
+    signature = "\n".join(x for x in (
+        settings.candidate_name,
+        " | ".join(x for x in (settings.candidate_email, settings.candidate_phone) if x),
+        links,
+    ) if x)
+
+    greeting = f"Hi {_first_name(greet_name)}," if greet_name else "Hi,"
+    body = "\n\n".join([
+        greeting, intro, background, f"{_ask(recipient_title, bool(opening))} {closing}",
+        f"Thanks,\n{signature}",
+    ])
+    return {"subject": subject[:500], "body": body}
+
+
+def _first_name(name: str) -> str:
+    first = name.split()[0]
+    return first.capitalize() if first.isupper() or first.islower() else first
+
+
+def generate_generic_outreach(
+    *,
+    company_name: str,
+    company_domain: str | None,
+    company_notes: str | None,
+    role: str,
+    resume_variant: str | None = None,
+) -> dict:
+    """The same email with no name, for a shared inbox (careers@/hr@)."""
+    return generate_outreach(
+        company_name=company_name, company_domain=company_domain,
+        company_notes=company_notes, role=role, resume_variant=resume_variant,
     )
 
-    # gpt-5 occasionally returns empty/unparseable output; retry a couple times.
-    last_err: Exception | None = None
-    for attempt in range(3):
-        raw = llm.chat(
-            model=settings.openai_draft_model,
-            system=SYSTEM,
-            user=user,
-            # Reasoning models (gpt-5) spend part of this budget on hidden reasoning
-            # before emitting the answer, so leave generous headroom.
-            max_tokens=6000,
-            temperature=0.8,       # ignored by reasoning models; variety on others
-            # Templated fill: heavy reasoning isn't needed, and reasoning tokens
-            # are billed as output — they're most of the cost of a draft.
-            reasoning_effort=settings.openai_draft_reasoning_effort,
-            json_mode=True,
-        )
-        try:
-            data = _extract_json(raw)
-            subject = (data.get("subject") or "").strip()
-            body = (data.get("body") or "").strip()
-            if subject and body:
-                return {"subject": subject, "body": body}
-            last_err = ValueError(f"incomplete draft: {raw[:120]!r}")
-        except (ValueError, KeyError) as e:
-            last_err = e
-    raise ValueError(f"LLM failed to produce a valid draft after 3 tries: {last_err}")
+
+def _extract_json(text: str) -> dict:
+    text = text.strip()
+    start, end = text.find("{"), text.rfind("}")
+    return json.loads(text[start : end + 1])

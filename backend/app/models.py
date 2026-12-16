@@ -96,6 +96,48 @@ class Application(Base):
     )
 
 
+class BackupContact(Base):
+    """A second person at a company, emailed only if the first stays silent."""
+
+    __tablename__ = "backup_contacts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str] = mapped_column(String(320))
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source: Mapped[str] = mapped_column(String(32))
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class JobBoard(Base):
+    """Where a company posts jobs. ``kind`` is NULL when no public board was found."""
+
+    __tablename__ = "job_boards"
+
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), primary_key=True)
+    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    slug: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class JobOpening(Base):
+    """An open role that fits the candidate, refreshed daily from the job board."""
+
+    __tablename__ = "job_openings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    region: Mapped[str] = mapped_column(String(16))  # India | Remote
+    url: Mapped[str] = mapped_column(String(1024))
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    first_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class EmailDraft(Base):
     __tablename__ = "email_drafts"
 
