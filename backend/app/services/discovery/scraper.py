@@ -9,6 +9,7 @@ Hard rules (guardrails):
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import unquote, urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -53,6 +54,27 @@ def _same_company(url: str, domain: str) -> bool:
     return _registrable(host) == _registrable(domain)
 
 
+# Hosts that don't answer: {host: (consecutive failures, time of the last one)}.
+# Every page waits out its own timeout, so a dead site used to outlast the
+# serverless time limit and the killed run retried the same company forever.
+_unreachable: dict[str, tuple[int, float]] = {}
+UNREACHABLE_AFTER = 2
+UNREACHABLE_TTL_S = 900
+
+
+def _host_down(url: str) -> bool:
+    fails, at = _unreachable.get(urlparse(url).netloc.lower(), (0, 0.0))
+    return fails >= UNREACHABLE_AFTER and time.monotonic() - at < UNREACHABLE_TTL_S
+
+
+def _note_reachable(url: str, ok: bool) -> None:
+    host = urlparse(url).netloc.lower()
+    if ok:
+        _unreachable.pop(host, None)
+    else:
+        _unreachable[host] = (_unreachable.get(host, (0, 0.0))[0] + 1, time.monotonic())
+
+
 _robots_cache: dict[str, RobotFileParser | None] = {}
 
 
@@ -73,10 +95,13 @@ def _robots_ok(url: str) -> bool:
                 timeout=10,
                 follow_redirects=True,
             )
+            _note_reachable(url, True)
             if r.status_code == 200:
                 rp = RobotFileParser()
                 rp.parse(r.text.splitlines())
-        except httpx.HTTPError:
+        except httpx.HTTPError as e:
+            if isinstance(e, httpx.TransportError):
+                _note_reachable(url, False)
             rp = None  # unreachable robots: be permissive, as before
         _robots_cache[root] = rp
     rp = _robots_cache[root]
@@ -84,6 +109,8 @@ def _robots_ok(url: str) -> bool:
 
 
 def _fetch(url: str) -> str | None:
+    if _host_down(url):
+        return None
     try:
         r = httpx.get(
             url,
@@ -91,9 +118,12 @@ def _fetch(url: str) -> str | None:
             timeout=15,
             follow_redirects=True,
         )
+        _note_reachable(url, True)
         if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
             return r.text
-    except httpx.HTTPError:
+    except httpx.HTTPError as e:
+        if isinstance(e, httpx.TransportError):
+            _note_reachable(url, False)
         return None
     return None
 
