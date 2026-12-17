@@ -191,6 +191,38 @@ def list_thread_messages(thread_id: str) -> list[dict]:
     return thread.get("messages", [])
 
 
+def list_bounce_ids(days: int = 30) -> list[str]:
+    """Ids of delivery-failure notices, spam included (some land there)."""
+    svc = get_service()
+    ids: list[str] = []
+    token = None
+    while True:
+        page = svc.users().messages().list(
+            userId="me", includeSpamTrash=True, maxResults=200, pageToken=token,
+            q=f"from:(mailer-daemon OR postmaster) newer_than:{days}d",
+        ).execute()
+        ids += [m["id"] for m in page.get("messages", [])]
+        token = page.get("nextPageToken")
+        if not token:
+            return ids
+
+
+def get_message(message_id: str) -> dict:
+    return get_service().users().messages().get(
+        userId="me", id=message_id, format="full").execute()
+
+
+def replied_to_thread(msg: dict) -> str | None:
+    """Thread of the message this one refers to, even if Gmail filed it separately."""
+    refs = (_header(msg, "In-Reply-To") or _header(msg, "References")).split()
+    if not refs:
+        return None
+    found = get_service().users().messages().list(
+        userId="me", includeSpamTrash=True, q=f"rfc822msgid:{refs[-1].strip('<>')}",
+    ).execute().get("messages")
+    return found[0]["threadId"] if found else None
+
+
 def _ensure_label(svc: Any, name: str) -> str:
     existing = svc.users().labels().list(userId="me").execute().get("labels", [])
     for lbl in existing:

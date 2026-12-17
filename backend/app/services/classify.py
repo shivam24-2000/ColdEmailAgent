@@ -60,6 +60,8 @@ _BOUNCE_BODY = re.compile(
     r"|(address|inbox|mailbox) is no longer (monitored|in use|active)",
     re.I,
 )
+# A "still trying" notice: the message may yet arrive.
+_DELAY_BODY = re.compile(r"delivery incomplete|will retry for|\(delay\)", re.I)
 _AUTO_SENDER = re.compile(r"no-?reply|do-?not-?reply|donotreply", re.I)
 _AUTO_BODY = re.compile(
     r"this is an automat|auto-?generated|automatic reply|out of (the )?office"
@@ -75,6 +77,8 @@ def rule_label(sender: str, body: str, headers: dict[str, str]) -> str | None:
     ``headers`` holds the lower-cased names Auto-Submitted, X-Autoreply,
     X-Autorespond and Precedence (missing ones may be absent or empty).
     """
+    if _BOUNCE_SENDER.search(sender) and _DELAY_BODY.search(body[:600]):
+        return "auto_reply"
     if _BOUNCE_SENDER.search(sender) or _BOUNCE_BODY.search(body[:1500]):
         return "bounce"
     auto_submitted = headers.get("auto-submitted", "").lower()

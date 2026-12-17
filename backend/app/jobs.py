@@ -6,7 +6,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .config import settings
 from .db import SessionLocal
@@ -149,6 +149,47 @@ def _requeue_after_rejection(db, app: Application) -> bool:
     return True
 
 
+def _record_stray_bounces(db) -> int:
+    """Mark applications whose bounce notice arrived outside the email's thread.
+
+    Gmail often files a failure notice as a separate conversation (or as spam),
+    where the per-thread check never sees it.
+    """
+    seen = set(db.scalars(select(ReplyEvent.gmail_message_id)))
+    found = 0
+    for mid in gmail.list_bounce_ids():
+        if mid in seen:
+            continue
+        msg = gmail.get_message(mid)
+        body = gmail.message_text(msg)
+        if classify.rule_label(gmail.message_from(msg), body, {}) != "bounce":
+            continue  # only delayed so far
+        when = _ms_to_dt(msg.get("internalDate"))
+        app = None
+        thread_id = gmail.replied_to_thread(msg)
+        if thread_id:
+            app = db.scalar(select(Application).where(Application.gmail_thread_id == thread_id))
+        if app is None:  # no usable reference: go by the address it names
+            text = f"{gmail.message_header(msg, 'X-Failed-Recipients')} {body}".lower()
+            named = set(re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text))
+            app = db.scalar(
+                select(Application).join(Contact, Application.contact_id == Contact.id)
+                .where(func.lower(Contact.email).in_(named),
+                       Application.sent_at <= when.replace(tzinfo=None))
+                .order_by(Application.sent_at.desc()).limit(1)
+            ) if named and when else None
+        if app is None:
+            continue  # some other email of the user's
+        db.add(ReplyEvent(application_id=app.id, gmail_message_id=mid,
+                          classification="bounce", snippet=body[:300]))
+        if app.stage not in TERMINAL_STAGES:
+            _apply_classification(app, "bounce", when)
+            _queue_next_inbox(db, app)
+            found += 1
+        db.commit()
+    return found
+
+
 def poll_replies() -> dict:
     """Check every tracked thread for new inbound messages and classify them.
 
@@ -244,6 +285,17 @@ def poll_replies() -> dict:
                 )
 
             db.commit()
+
+        try:
+            bounced = _record_stray_bounces(db)
+            if bounced:
+                summary["new_replies"] += bounced
+                summary["classifications"]["bounce"] = (
+                    summary["classifications"].get("bounce", 0) + bounced
+                )
+        except Exception as e:  # noqa: BLE001 - retried on the next poll
+            db.rollback()
+            summary["bounce_error"] = str(e)[:200]
         return summary
     finally:
         db.close()
