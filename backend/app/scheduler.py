@@ -25,6 +25,7 @@ from .jobs import (
     MISSES_PER_DRAFT,
     check_ghosting,
     daily_outreach,
+    match_openings,
     poll_replies,
     refresh_openings,
     second_contacts,
@@ -198,6 +199,22 @@ def tick(budget_s: float = DEFAULT_BUDGET_S) -> dict:
             return result
 
         out["refresh_openings"] = _with_lease("refresh_openings", do_openings)
+
+    # Score the new roles once today's list is in.
+    state = state_store.load(STATE_KEY, {}) or {}
+    today = now.date().isoformat()
+    listed, scored = state.get("refresh_openings", {}), state.get("match_openings", {})
+    if (
+        listed.get("day") == today and listed.get("complete")
+        and not (scored.get("day") == today and scored.get("complete"))
+        and time.monotonic() < deadline
+    ):
+        def do_match():
+            result = _run("match_openings", match_openings, deadline=deadline)
+            _update_state("match_openings", day=today, complete=not result.get("partial"))
+            return result
+
+        out["match_openings"] = _with_lease("match_openings", do_match)
 
     due = _outreach_due_at(state)
     if due is not None and due <= now and time.monotonic() < deadline:

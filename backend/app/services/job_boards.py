@@ -16,7 +16,8 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Company, JobBoard, JobOpening
+from ..config import settings
+from ..models import Company, JobBoard, JobMatch, JobOpening
 from .discovery import scraper
 
 TIMEOUT = 20
@@ -45,7 +46,7 @@ _TITLE_OK = re.compile(
     r"full[\s-]?stack|platform engineer|member of technical staff", re.I)
 _TITLE_BAD = re.compile(
     r"\b(intern|internship|junior|entry[\s-]?level|principal|staff|lead|manager|director|head|vp|architect|"
-    r"distinguished|fellow|graduate|campus|university|trainee|apprentice|"
+    r"distinguished|fellow|grad|grads|graduate|campus|university|trainee|apprentice|"
     r"front[\s-]?end|mobile|android|ios|react|ui|ux|qa|quality|test|sdet|automation|"
     r"machine learning|ml|ai|data|analytics|sales|presales|support|solutions?|"
     r"devops|sre|reliab\w*|security|network|embedded|firmware|hardware|kernel|"
@@ -310,9 +311,20 @@ def current_openings():
     return JobOpening.last_seen >= _utcnow() - timedelta(days=STALE_DAYS)
 
 
+def good_match():
+    """SELECT condition on JobMatch: its full description fits the resume well enough."""
+    return JobMatch.score >= settings.min_match_score
+
+
 def best_opening(db: Session, company_id: int) -> JobOpening | None:
-    """The role to write about: India before remote, then best title match."""
-    rows = db.scalars(
-        select(JobOpening).where(JobOpening.company_id == company_id, current_openings())
+    """The role to write about: the best match with the resume, India first on a tie.
+
+    Roles whose description hasn't been read, or that scored too low, don't count.
+    """
+    rows = db.execute(
+        select(JobOpening, JobMatch.score)
+        .join(JobMatch, JobMatch.url == JobOpening.url)
+        .where(JobOpening.company_id == company_id, current_openings(), good_match())
     ).all()
-    return min(rows, key=lambda o: (o.region != "India", -o.score, o.id), default=None)
+    best = min(rows, key=lambda r: (-r[1], r[0].region != "India", r[0].id), default=None)
+    return best[0] if best else None

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, AUTH_EVENT, BULK_SEEN_KEY } from './api'
+import JobMatches from './JobMatches'
 import DraftReview from './DraftReview'
 import AddContact from './AddContact'
 import { Icon } from './Icons'
@@ -1199,6 +1200,9 @@ export default function App() {
 
       {/* Next scheduled outreach run */}
       {queue && <NextRun queue={queue} />}
+
+      {/* Open roles scored against the resume */}
+      {data && <JobMatches />}
 
       {/* Target Companies Discovery Queue */}
       {data?.companies_without_application?.length > 0 && (

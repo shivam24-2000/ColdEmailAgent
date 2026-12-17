@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     candidate_year: str = ""
     candidate_prior: str = ""
     candidate_availability: str = ""
+    candidate_years: int = 3  # professional experience, compared with each job's minimum
+    # Jobs scoring below this against the resume (0-100) aren't written about.
+    min_match_score: int = 60
     email_verify_provider: str = "hunter"
     email_verify_api_key: str = ""
     gmail_credentials_file: str = "credentials.json"

@@ -6,11 +6,11 @@ worked in `priority` order, oldest first within a priority.
 
 from __future__ import annotations
 
-from sqlalchemy import case, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from ..models import Application, Company, JobOpening
-from .job_boards import current_openings
+from ..models import Application, Company, JobMatch, JobOpening
+from .job_boards import current_openings, good_match
 
 # Role-title keywords -> resume variant. Checked in order, first match wins,
 # so the more specific patterns come first.
@@ -105,14 +105,16 @@ def next_batch(
         .where(Application.stage.not_in(("draft", *CLOSED_STAGES)))
         .distinct()
     )
-    # Order: companies with a live job that fits, then ones moved to the front by
-    # hand (priority below 10), then the rest. Within each, by priority.
-    has_opening = (
-        select(JobOpening.id)
-        .where(JobOpening.company_id == Company.id, current_openings())
-        .exists()
+    # Order: companies with a live job that matches the resume (best match first),
+    # then ones moved to the front by hand (priority below 10), then the rest.
+    best_match = (
+        select(func.max(JobMatch.score))
+        .join(JobOpening, JobOpening.url == JobMatch.url)
+        .where(JobOpening.company_id == Company.id, current_openings(), good_match())
+        .correlate(Company)
+        .scalar_subquery()
     )
-    rank = case((has_opening, 0), (Company.priority < 10, 1), else_=2)
+    rank = case((best_match.is_not(None), 0), (Company.priority < 10, 1), else_=2)
     return list(
         db.scalars(
             select(Company)
@@ -122,7 +124,7 @@ def next_batch(
                 *([Company.priority >= min_priority] if min_priority is not None else []),
                 *([Company.priority <= max_priority] if max_priority is not None else []),
             )
-            .order_by(rank, Company.priority, Company.id)
+            .order_by(rank, func.coalesce(best_match, 0).desc(), Company.priority, Company.id)
             .limit(limit)
         ).all()
     )

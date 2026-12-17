@@ -59,7 +59,9 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
 
 - **Live Job Openings** (an hour before outreach):
   - Finds the job board each company links to from its site (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) and keeps open backend/Java roles in India, or remote roles open to Asia or worldwide.
-  - Companies with a fitting role go to the front of the queue, and the email names the job and links to it.
+  - Reads each role's full description. Claude lists every requirement and marks it met, partly met or missing, quoting your resume; code checks the quotes and works out a 0-100 score. Missing a core skill, needing 2+ more years than `CANDIDATE_YEARS`, or not being full-time caps the score.
+  - Only roles scoring `MIN_MATCH_SCORE` or more are used. The dashboard's **Job Matches** section and the draft review show the score and the reasons.
+  - Companies with a matching role go to the front of the queue, best match first, and the email names the job and links to it.
 
 - **Personalized Emails**:
   - Your background, the job, your links and the sign-off are fixed text filled in by the app, so every email is short (about 100-130 words) and accurate.
@@ -225,6 +227,7 @@ cd ColdEmailAgent
    | `OUTREACH_PER_DAY` | Companies drafted per weekday (start around 15 to protect your Gmail reputation) |
    | `GUESS_INBOXES` | Email unpublished `careers@`/`hr@` addresses when nobody else is found (default `false`) |
    | `SECOND_CONTACT_BUSINESS_DAYS` / `SECOND_CONTACTS_PER_DAY` | When to draft to a second person at a silent company (default `7`; `0` disables) and how many a day (default `5`) |
+   | `MIN_MATCH_SCORE` / `CANDIDATE_YEARS` | Lowest resume match (0-100) for a job to be used in an email (default `60`) and your years of experience (default `3`) |
    | `GUESSED_RETRIES_PER_DAY` | With `GUESS_INBOXES=true`: after a guessed `careers@` bounces, at most this many `hr@` retries are drafted per day (default 2; the rest wait for later days; `0` disables the retry) |
    | `OUTREACH_HOUR` | UTC hour the daily outreach starts (`3` = 08:30 IST) |
    | `NUDGE1_BUSINESS_DAYS` | Weekdays of silence before the first follow-up draft (e.g. `5`) |

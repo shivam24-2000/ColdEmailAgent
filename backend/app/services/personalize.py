@@ -28,6 +28,7 @@ results, so don't repeat those.
 Rules:
 - One plain sentence, at most 25 words, starting with "That" or "The same". Simple words, no jargon chains.
 - Name something concrete the company does, taken only from the company context given.
+- If job requirements he meets are listed, build the sentence on the one closest to his real work.
 - Say what carries over from his work. No praise and no statement of feelings: never say he follows, \
 admires, loves, uses or is excited by the company.
 - Don't claim experience that isn't in his resume, and don't claim to know the company's internals, \
@@ -47,6 +48,9 @@ FIT_USER = """RESUME:
 
 COMPANY: {company}
 JOB: {role}
+
+REQUIREMENTS OF THIS JOB THAT HE MEETS (from the full posting; empty if there's no posting):
+{meets}
 
 COMPANY CONTEXT (from its own website):
 {context}
@@ -140,7 +144,7 @@ def generate_nudge(
 
 
 def _fit_sentence(company: str, domain: str | None, notes: str | None, role: str,
-                  resume_variant: str | None) -> str:
+                  resume_variant: str | None, meets: list[str] | None = None) -> str:
     """One checked sentence tying the candidate's work to the company, or ''."""
     context = ""
     if domain:
@@ -151,7 +155,8 @@ def _fit_sentence(company: str, domain: str | None, notes: str | None, role: str
     if not context:
         return ""  # nothing true to say, so say nothing
     user = FIT_USER.format(resume=resume_text(resume_variant), company=company,
-                           role=role, context=context)
+                           role=role, context=context,
+                           meets="\n".join(f"- {m}" for m in meets or []))
     for _ in range(2):
         raw = llm.chat(
             model=settings.openai_draft_model,
@@ -200,12 +205,13 @@ def generate_outreach(
 ) -> dict:
     """Return {'subject': str, 'body': str} for one company.
 
-    ``opening`` ({title, location, url}) is a live job to write about; without
+    ``opening`` ({title, location, url, meets}) is a live job to write about; without
     one the email asks about backend roles in general. ``greet_name`` is set
     only for trustworthy names (see ``drafting.greeting_name``).
     """
     fit = _fit_sentence(company_name, company_domain, company_notes,
-                        opening["title"] if opening else role, resume_variant)
+                        opening["title"] if opening else role, resume_variant,
+                        opening.get("meets") if opening else None)
     if opening:
         place = f" ({opening['location']})" if opening.get("location") else ""
         intro = f"I'm interested in your {opening['title']} role{place}:\n{opening['url']}"

@@ -49,6 +49,8 @@ export const api = {
     req('/api/companies/manual-contact', { method: 'POST', body: JSON.stringify(body) }),
   quickSend: (body) =>
     req('/api/companies/quick-send', { method: 'POST', body: JSON.stringify(body) }),
+  draftMatch: (id) => req(`/api/drafts/${id}/match`),
+  jobMatches: () => req('/api/jobs/matches'),
   jobsStatus: () => req('/api/jobs/status'),
   queue: () => req('/api/queue'),
   pollReplies: () => req('/api/jobs/poll-replies', { method: 'POST' }),

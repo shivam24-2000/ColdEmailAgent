@@ -138,6 +138,21 @@ class JobOpening(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class JobMatch(Base):
+    """A posting's full description compared with the resume (services/job_match)."""
+
+    __tablename__ = "job_matches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    url: Mapped[str] = mapped_column(String(1024), unique=True)
+    title: Mapped[str] = mapped_column(String(255))
+    score: Mapped[int | None] = mapped_column(Integer, nullable=True)  # NULL: couldn't be read
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON from judge()
+    rules: Mapped[str] = mapped_column(String(16))  # resume + scoring rules it was judged by
+    checked_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class EmailDraft(Base):
     __tablename__ = "email_drafts"
 

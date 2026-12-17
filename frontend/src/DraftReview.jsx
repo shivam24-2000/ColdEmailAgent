@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import { Icon } from './Icons'
+import { MatchDetails, ScoreBadge } from './JobMatches'
 
 export default function DraftReview({ draftId, onClose }) {
   const [draft, setDraft] = useState(null)
@@ -10,6 +11,7 @@ export default function DraftReview({ draftId, onClose }) {
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(null)
   const [sent, setSent] = useState(null)
+  const [match, setMatch] = useState(null) // the linked job compared with the resume
 
   useEffect(() => {
     api.getDraft(draftId)
@@ -19,6 +21,7 @@ export default function DraftReview({ draftId, onClose }) {
         setBody(d.body)
       })
       .catch((e) => setError(e.message))
+    api.draftMatch(draftId).then(setMatch).catch(() => {}) // extra info only
   }, [draftId])
 
   const dirty = draft && (subject !== draft.subject || body !== draft.body)
@@ -281,6 +284,18 @@ export default function DraftReview({ draftId, onClose }) {
                   </div>
                 )}
               </div>
+            )}
+
+            {match && (
+              <details style={{
+                marginTop: 16, padding: '12px 14px', border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-md)', background: 'var(--bg-card-subtle)',
+              }}>
+                <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600 }}>
+                  <ScoreBadge match={match} /> Resume match for this job
+                </summary>
+                <div style={{ marginTop: 12 }}><MatchDetails match={match} /></div>
+              </details>
             )}
 
             {/* Bottom Actions Bar */}

@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from .config import settings
 from .db import SessionLocal
 from .models import Application, BackupContact, Company, Contact, EmailDraft, ReplyEvent
-from .services import classify, drafting, gmail, job_boards, llm, nudge, queueing, state_store
+from .services import classify, drafting, gmail, job_boards, job_match, llm, nudge, queueing, state_store
 from .services.discovery import chain as discovery_chain
 from .services.discovery import prospeo
 from .services.discovery import quota as discovery_quota
@@ -317,6 +317,17 @@ def refresh_openings(deadline: float | None = None) -> dict:
     db = SessionLocal()
     try:
         return job_boards.refresh(
+            db, lambda: deadline is not None and time.monotonic() >= deadline
+        )
+    finally:
+        db.close()
+
+
+def match_openings(deadline: float | None = None) -> dict:
+    """Read each open role's full description and score it against the resume."""
+    db = SessionLocal()
+    try:
+        return job_match.match_all(
             db, lambda: deadline is not None and time.monotonic() >= deadline
         )
     finally:

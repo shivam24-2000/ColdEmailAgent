@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..db import get_db
-from ..services import bulk_send, drafting, rate_limit, send
+from ..services import bulk_send, drafting, job_match, rate_limit, send
 
 router = APIRouter(prefix="/api/drafts", tags=["drafts"])
 
@@ -76,6 +76,17 @@ def get_draft(draft_id: int, db: Session = Depends(get_db)):
     if draft is None:
         raise HTTPException(status_code=404, detail="Draft not found")
     return draft
+
+
+@router.get("/{draft_id}/match")
+def draft_match(draft_id: int, db: Session = Depends(get_db)):
+    """How the job this draft links to compares with the resume (null if it links to none)."""
+    draft = db.get(models.EmailDraft, draft_id)
+    app = db.get(models.Application, draft.application_id) if draft else None
+    if not app:
+        raise HTTPException(status_code=404, detail="Draft not found")
+    match = job_match.for_text(db, app.company_id, draft.body)
+    return job_match.public(match) if match and match.score is not None else None
 
 
 @router.patch("/{draft_id}", response_model=schemas.DraftOut)
