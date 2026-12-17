@@ -59,7 +59,7 @@ An AI-assisted cold outreach and job application pipeline. You give it a list of
 
 - **Live Job Openings** (an hour before outreach):
   - Finds the job board each company links to from its site (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Workday) and keeps open backend/Java roles in India, or remote roles open to Asia or worldwide.
-  - Reads each role's full description. Claude lists every requirement and marks it met, partly met or missing, quoting your resume; code checks the quotes and works out a 0-100 score. Missing a core skill, needing 2+ more years than `CANDIDATE_YEARS`, or not being full-time caps the score.
+  - Reads each role's full description. Claude lists every requirement and marks it met, partly met or missing, quoting your resume; code checks the quotes and works out a 0-100 score. Each posting is read three times and the middle score counts. Missing a core skill, needing 2+ more years than `CANDIDATE_YEARS`, or not being full-time caps the score.
   - Only roles scoring `MIN_MATCH_SCORE` or more are used. The dashboard's **Job Matches** section and the draft review show the score and the reasons.
   - Companies with a matching role go to the front of the queue, best match first, and the email names the job and links to it.
 

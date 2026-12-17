@@ -27,10 +27,11 @@ from . import job_boards, llm
 from .resume import resume_text
 
 # Bump when the prompt or the scoring changes, so stored scores are redone.
-RULES_VERSION = "1"
+RULES_VERSION = "2"
 MAX_DESCRIPTION_CHARS = 14_000
 MIN_DESCRIPTION_CHARS = 300  # shorter than this isn't a real job description
 BATCH = 8
+READINGS = 3  # per posting; the middle score counts
 WORKDAY_PER_RUN = 8  # descriptions per Workday board per run; it blocks fast readers
 
 SYSTEM = """You compare one job posting with one candidate's resume, strictly and literally. \
@@ -198,8 +199,8 @@ def rules_key(resume: str) -> str:
         f"{RULES_VERSION}|{settings.candidate_years}|{resume}".encode()).hexdigest()[:16]
 
 
-def judge(title: str, location: str | None, description: str, resume: str) -> dict:
-    """Score one posting. Raises if the LLM gives nothing usable."""
+def _judge_once(title: str, location: str | None, description: str, resume: str) -> dict:
+    """One reading of a posting. Raises if the LLM gives nothing usable."""
     user = (f"RESUME:\n{resume}\n\nJOB TITLE: {title}\nLOCATION: {location or 'not stated'}\n\n"
             f"JOB POSTING:\n{description[:MAX_DESCRIPTION_CHARS]}\n\nReturn only the JSON object.")
     for _ in range(2):
@@ -215,6 +216,30 @@ def judge(title: str, location: str | None, description: str, resume: str) -> di
                     "min_years": years, "work_type": work_type,
                     "summary": " ".join(str(data.get("summary") or "").split())[:300]}
     raise ValueError("no usable list of requirements")
+
+
+def judge(title: str, location: str | None, description: str, resume: str) -> dict:
+    """Score one posting: the middle of three independent readings.
+
+    Readings differ on which skills are "core", which can move a score by 25
+    points. The middle one is kept whole, so the reasons shown match the score.
+    """
+    with ThreadPoolExecutor(READINGS) as pool:
+        futures = [pool.submit(_judge_once, title, location, description, resume)
+                   for _ in range(READINGS)]
+    results = []
+    for f in futures:
+        try:
+            results.append(f.result())
+        except llm.BudgetExceeded:
+            raise
+        except Exception:  # noqa: BLE001 - two good readings are enough
+            continue
+    if len(results) < 2:
+        raise ValueError("too few usable readings")
+    results.sort(key=lambda r: r["score"])
+    middle = results[(len(results) - 1) // 2]  # the lower one of two
+    return {**middle, "readings": [r["score"] for r in results]}
 
 
 def _unjudged(db: Session, key: str) -> list[tuple]:
